@@ -69,14 +69,29 @@ let sprites = [];
 // whose thickness jitters every frame. A segment disappears once the cell at
 // its midpoint is carved away or erased.
 let obstacleLines = [];
+
+// Food and obstacles are drawn onto cached layers instead of being redrawn
+// cell by cell every frame. Obstacles redraw at JITTER_FPS (or right away when
+// edited); food redraws at FOOD_FPS (or right away when edited).
+const obstacleCanvas = document.createElement("canvas");
+const obstacleCtx = obstacleCanvas.getContext("2d");
+const foodCanvas = document.createElement("canvas");
+const foodCtx = foodCanvas.getContext("2d");
+const FOOD_FPS = 10;
+let obstacleDirty = true;
+let foodDirty = true;
+let foodTimer = 0;
+let frameCount = 0;
+let bucketGrid = []; // neighbour-lookup grid, reused between frames
 const OBSTACLE_WIDTH = 32; // px at full health
+const OUTLINE_WIDTH = 3; // px outline on each obstacle line at full health
 const OBSTACLE_JITTER = 0.5; // thickness varies by +/- this fraction
-const JITTER_FPS = 12; // obstacle thickness re-rolls this many times a second
+const JITTER_FPS = 10; // obstacle thickness re-rolls this many times a second
 let jitterTimer = 0;
 let jitterNow = false; // true on the frame the thickness should change
 let popups = []; // short-lived text labels ("conflict", "eat", "block") at event sites
 const MAX_POPUPS = 150;
-const POPUP_LIFE = 2; // seconds a label stays on screen
+const POPUP_LIFE = 4; // seconds a label stays on screen
 
 function say(text, x, y) {
     if (popups.length < MAX_POPUPS) popups.push({ text, x, y, life: POPUP_LIFE });
@@ -91,6 +106,9 @@ function resize() {
 
     gameCanvas.width = window.innerWidth;
     gameCanvas.height = window.innerHeight;
+    obstacleCanvas.width = foodCanvas.width = gameCanvas.width;
+    obstacleCanvas.height = foodCanvas.height = gameCanvas.height;
+    obstacleDirty = foodDirty = true;
     // keep existing paths when the window is resized
     const prevTrail = trailCanvas;
     trailCanvas = document.createElement("canvas");
@@ -182,10 +200,23 @@ clearBtn.addEventListener("click", () => {
     trailCtx.clearRect(0, 0, trailCanvas.width, trailCanvas.height);
     sprites = [];
     popups = [];
+    arrows = [];
     obstacleLines = [];
+    obstacleDirty = foodDirty = true;
     history = [];
     Object.keys(stats).forEach((k) => (stats[k] = 0));
 });
+
+// Every ARROW_EVERYth sprite ever created leaves a trail: every ARROW_INTERVAL
+// seconds it drops an arrow at its current position pointing along its heading.
+// Counting by creation order (not list position) keeps the same sprites marked
+// as others die and are born.
+const ARROW_EVERY = 20;
+const ARROW_INTERVAL = 3; // seconds between dropped arrows
+const ARROW_LIFE = 10;    // seconds an arrow stays (fading over its last second, like the text)
+const MAX_ARROWS = 400;
+let arrows = [];
+let spriteCounter = 0;
 
 function newSprite(x, y, sp, energy = 0.8) {
     const a = Math.random() * Math.PI * 2;
@@ -195,6 +226,7 @@ function newSprite(x, y, sp, energy = 0.8) {
         y: Math.max(0, Math.min(rows * CELL - 1, y)),
         vx: Math.cos(a) * v,
         vy: Math.sin(a) * v,
+        id: ++spriteCounter,
         species: sp,
         energy,
         cool: 0,
@@ -214,6 +246,7 @@ function spawn(x, y, sp) {
 
 // Paint terrain / erase in a small round brush around a pixel position.
 function paint(px, py) {
+    obstacleDirty = foodDirty = true;
     const cx = Math.floor(px / CELL);
     const cy = Math.floor(py / CELL);
     const r = tool === "obstacle" ? 1 : 2;
@@ -392,11 +425,25 @@ function steer(s, dx, dy, weight) {
     accel.y += ((dy / m) * BOID.maxSpeed - s.vy) * weight;
 }
 
+// Turn a sprite's velocity by an angle (radians).
+function rotate(s, angle) {
+    const c = Math.cos(angle);
+    const n = Math.sin(angle);
+    const vx = s.vx * c - s.vy * n;
+    s.vy = s.vx * n + s.vy * c;
+    s.vx = vx;
+}
+
 function stepSprites(dt) {
     // spatial grid so each boid only looks at nearby sprites
     const bw = Math.floor((cols * CELL) / BUCKET) + 1;
     const bh = Math.floor((rows * CELL) / BUCKET) + 1;
-    const buckets = new Array(bw * bh);
+    if (bucketGrid.length !== bw * bh) {
+        bucketGrid = new Array(bw * bh);
+    } else {
+        for (let k = 0; k < bucketGrid.length; k++) if (bucketGrid[k]) bucketGrid[k].length = 0;
+    }
+    const buckets = bucketGrid;
     sprites.forEach((s, i) => {
         s.idx = i;
         s.cool = Math.max(0, s.cool - dt);
@@ -414,6 +461,17 @@ function stepSprites(dt) {
     sprites.forEach((s) => {
         s.energy -= 0.02 * dt;
         s.sayCool = Math.max(0, (s.sayCool || 0) - dt);
+
+        // marked sprites drop a heading arrow every few seconds; each starts its
+        // cycle at a random point so they don't all drop at the same moment
+        if (s.id % ARROW_EVERY === 0) {
+            s.arrowTimer = (s.arrowTimer === undefined ? Math.random() * ARROW_INTERVAL : s.arrowTimer) - dt;
+            if (s.arrowTimer <= 0) {
+                s.arrowTimer = ARROW_INTERVAL;
+                arrows.push({ x: s.x, y: s.y, angle: Math.atan2(s.vy, s.vx), color: SPECIES[s.species].color, life: ARROW_LIFE });
+                if (arrows.length > MAX_ARROWS) arrows.shift();
+            }
+        }
 
         // look at nearby sprites: flockmates feed the three boid rules,
         // sprites of another species may start a fight
@@ -471,7 +529,8 @@ function stepSprites(dt) {
         }
 
         // food attracts every boid, strongly when hungry and weakly when full
-        const heading = foodHeading(s);
+        if (s.fh === undefined || (frameCount + s.idx) % 4 === 0) s.fh = foodHeading(s);
+        const heading = s.fh;
         const chasing = heading !== null && s.energy < 1.2;
         if (heading !== null) {
             const pull = s.energy < 1.2 ? 1 : 0.4;
@@ -524,16 +583,12 @@ function stepSprites(dt) {
             const want = Math.atan2(cohY / count - s.y, cohX / count - s.x);
             const diff = Math.atan2(Math.sin(want - Math.atan2(s.vy, s.vx)), Math.cos(want - Math.atan2(s.vy, s.vx)));
             const step = Math.max(-BOID.attract * dt, Math.min(BOID.attract * dt, diff));
-            const sc = Math.cos(step);
-            const ss = Math.sin(step);
-            [s.vx, s.vy] = [s.vx * sc - s.vy * ss, s.vx * ss + s.vy * sc];
+            rotate(s, step);
         }
 
         // random heading drift so sprites aren't locked to the flock
         const turn = (Math.random() - 0.5) * BOID.wobble * dt;
-        const tc = Math.cos(turn);
-        const ts = Math.sin(turn);
-        [s.vx, s.vy] = [s.vx * tc - s.vy * ts, s.vx * ts + s.vy * tc];
+        rotate(s, turn);
 
         // eat
         const here = cellAt(s.x, s.y);
@@ -568,10 +623,7 @@ function stepSprites(dt) {
                 s.stuck += dt;
                 if (s.stuck > 0.6) {
                     // give up and turn away
-                    const ang = Math.PI * (0.5 + Math.random());
-                    const c = Math.cos(ang);
-                    const sn = Math.sin(ang);
-                    [s.vx, s.vy] = [s.vx * c - s.vy * sn, s.vx * sn + s.vy * c];
+                    rotate(s, Math.PI * (0.5 + Math.random()));
                     s.stuck = 0;
                 }
             } else {
@@ -627,36 +679,139 @@ function sample() {
 // Drawing
 // ------------------------------------------------------------
 
+// Stable pseudo-random number in [0, 1) from an integer, so each food circle
+// keeps its size from frame to frame.
+function hash01(n) {
+    let h = Math.imul(n ^ (n >>> 16), 0x45d9f3b);
+    h = Math.imul(h ^ (h >>> 16), 0x45d9f3b);
+    return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+
+// Each obstacle segment is drawn as three parallel lines that together make up
+// its thickness. Every line has its own outline, and all widths jitter
+// independently. All outlines are drawn first, then all fills, so neighbouring
+// segments don't paint outlines over each other's fills.
+function renderObstacles() {
+    obstacleCtx.clearRect(0, 0, obstacleCanvas.width, obstacleCanvas.height);
+    const parts = [];
+    const alive = [];
+    obstacleLines.forEach((l) => {
+        const cx = Math.floor((l.x0 + l.x1) / 2 / CELL);
+        const cy = Math.floor((l.y0 + l.y1) / 2 / CELL);
+        if (!inGrid(cx, cy) || !wall[cy * cols + cx]) return;
+        alive.push(l);
+
+        // thickness jitters, re-rolled at JITTER_FPS
+        if (!l.j || jitterNow) {
+            const roll = () => 1 + (Math.random() - 0.5) * 2 * OBSTACLE_JITTER;
+            l.j = [roll(), roll(), roll()]; // line widths
+            l.o = [roll(), roll(), roll()]; // outline widths
+        }
+        // the lines thin out as sprites eat through the cell under them
+        const health = Math.max(0.1, wallHp[cy * cols + cx]);
+
+        const dx = l.x1 - l.x0;
+        const dy = l.y1 - l.y0;
+        const len = Math.hypot(dx, dy);
+        const nx = len > 0 ? -dy / len : 0;
+        const ny = len > 0 ? dx / len : 1;
+
+        // tile widths (outline included) sit side by side across the thickness
+        const tiles = l.j.map((j) => (OBSTACLE_WIDTH * health * j) / 3);
+        const total = tiles[0] + tiles[1] + tiles[2];
+        let offset = -total / 2;
+        tiles.forEach((tile, k) => {
+            const centre = offset + tile / 2;
+            offset += tile;
+            const outline = Math.min(tile / 2 - 0.5, OUTLINE_WIDTH * health * l.o[k]);
+            parts.push({
+                x0: l.x0 + nx * centre,
+                y0: l.y0 + ny * centre,
+                x1: l.x1 + nx * centre,
+                y1: l.y1 + ny * centre,
+                outer: tile,
+                inner: Math.max(0.5, tile - 2 * Math.max(0.25, outline)),
+            });
+        });
+    });
+
+    obstacleLines = alive; // segments over carved or erased cells are gone for good
+    obstacleCtx.lineCap = "round";
+    [["#6f6f6f", "outer"], ["lightgrey", "inner"]].forEach(([color, key]) => {
+        obstacleCtx.strokeStyle = color;
+        parts.forEach((p) => {
+            obstacleCtx.lineWidth = p[key];
+            obstacleCtx.beginPath();
+            obstacleCtx.moveTo(p.x0, p.y0);
+            obstacleCtx.lineTo(p.x1, p.y1);
+            obstacleCtx.stroke();
+        });
+    });
+}
+
+function renderFood() {
+    foodCtx.clearRect(0, 0, foodCanvas.width, foodCanvas.height);
+    for (let y = 0; y < rows; y++) {
+        for (let x = 0; x < cols; x++) {
+            const i = y * cols + x;
+            if (!wall[i] && food[i] > 0) {
+                // a circle centred in the cell; each cell has its own fixed size,
+                // and the circle shrinks as the food is eaten
+                const hash = hash01(i);
+                const radius = (CELL / 2) * (0.4 + 0.8 * hash) * (0.4 + 0.6 * food[i]);
+                foodCtx.fillStyle = `rgba(58, 125, 68, ${0.2 + 0.8 * food[i]})`;
+                foodCtx.beginPath();
+                foodCtx.arc(x * CELL + CELL / 2, y * CELL + CELL / 2, radius, 0, Math.PI * 2);
+                foodCtx.fill();
+            }
+        }
+    }
+}
+
 function drawWorld() {
     ctx.fillStyle = bgColor;
     ctx.fillRect(0, 0, gameCanvas.width, gameCanvas.height);
     ctx.drawImage(trailCanvas, 0, 0);
 
-    for (let y = 0; y < rows; y++) {
-        for (let x = 0; x < cols; x++) {
-            const i = y * cols + x;
-            if (!wall[i] && food[i] > 0) {
-                ctx.fillStyle = `rgba(58, 125, 68, ${0.2 + 0.8 * food[i]})`;
-                ctx.fillRect(x * CELL + 1, y * CELL + 1, CELL - 2, CELL - 2);
-            }
-        }
+    if (foodDirty) {
+        renderFood();
+        foodDirty = false;
     }
+    ctx.drawImage(foodCanvas, 0, 0);
 
-    ctx.strokeStyle = "lightgrey";
-    ctx.lineCap = "round";
-    obstacleLines.forEach((l) => {
-        const cx = Math.floor((l.x0 + l.x1) / 2 / CELL);
-        const cy = Math.floor((l.y0 + l.y1) / 2 / CELL);
-        if (!inGrid(cx, cy) || !wall[cy * cols + cx]) return;
-        // thickness jitters, re-rolled at JITTER_FPS
-        if (l.j === undefined || jitterNow) l.j = 1 + (Math.random() - 0.5) * 2 * OBSTACLE_JITTER;
-        // the line thins out as sprites eat through the cell under it
-        const health = Math.max(0.1, wallHp[cy * cols + cx]);
-        ctx.lineWidth = OBSTACLE_WIDTH * health * l.j;
+    if (obstacleDirty || jitterNow) {
+        renderObstacles();
+        obstacleDirty = false;
+    }
+    ctx.drawImage(obstacleCanvas, 0, 0);
+
+    // dropped arrows: chunky filled shapes with a black outline, centred on the
+    // spot where they were left
+    const half = 19.125;   // half the arrow length
+    const shaft = 3.5;     // half the shaft thickness
+    const headLen = 12;
+    const headHalf = 8;    // half the arrowhead width
+    ctx.lineWidth = 1.5;
+    ctx.lineJoin = "round";
+    ctx.strokeStyle = "#000";
+    arrows.forEach((ar) => {
+        ctx.save();
+        ctx.translate(ar.x, ar.y);
+        ctx.rotate(ar.angle);
+        ctx.globalAlpha = Math.min(1, ar.life);
+        ctx.fillStyle = ar.color;
         ctx.beginPath();
-        ctx.moveTo(l.x0, l.y0);
-        ctx.lineTo(l.x1, l.y1);
+        ctx.moveTo(-half, -shaft);
+        ctx.lineTo(half - headLen, -shaft);
+        ctx.lineTo(half - headLen, -headHalf);
+        ctx.lineTo(half, 0);
+        ctx.lineTo(half - headLen, headHalf);
+        ctx.lineTo(half - headLen, shaft);
+        ctx.lineTo(-half, shaft);
+        ctx.closePath();
+        ctx.fill();
         ctx.stroke();
+        ctx.restore();
     });
 
     sprites.forEach((s) => {
@@ -667,6 +822,7 @@ function drawWorld() {
         ctx.fill();
     });
     ctx.globalAlpha = 1;
+
 
     ctx.font = "13px sans-serif";
     ctx.textAlign = "center";
@@ -739,13 +895,19 @@ function frame(now) {
     jitterTimer += dt;
     jitterNow = jitterTimer >= 1 / JITTER_FPS;
     if (jitterNow) jitterTimer %= 1 / JITTER_FPS;
+    frameCount++;
+    foodTimer += dt;
+    if (foodTimer >= 1 / FOOD_FPS) {
+        foodTimer = 0;
+        foodDirty = true;
+    }
     stepTerrain(dt);
     trailFadeTimer += dt;
-    if (trailFadeTimer >= 0.2) {
+    if (trailFadeTimer >= 0.5) {
         trailFadeTimer = 0;
         trailCtx.globalCompositeOperation = "destination-out";
         trailCtx.globalAlpha = 1;
-        trailCtx.fillStyle = "rgba(0, 0, 0, 0.08)";
+        trailCtx.fillStyle = "rgba(0, 0, 0, 0.05)";
         trailCtx.fillRect(0, 0, trailCanvas.width, trailCanvas.height);
         trailCtx.globalCompositeOperation = "source-over";
         trailCtx.globalAlpha = 0.3;
@@ -753,6 +915,8 @@ function frame(now) {
     stepSprites(dt);
     popups.forEach((p) => (p.life -= dt));
     popups = popups.filter((p) => p.life > 0);
+    arrows.forEach((ar) => (ar.life -= dt));
+    arrows = arrows.filter((ar) => ar.life > 0);
 
     sampleTimer += dt;
     if (sampleTimer >= 0.5) {

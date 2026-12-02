@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Week 8</title>
+    <link rel="stylesheet" type="text/css" href="../index.css">
+    <link rel="stylesheet" type="text/css" href="week-8.css">
+</head>
+
+<body>
+    <canvas id="game-canvas"></canvas>
+
+    <div class="week-menu">
+        <button id="menu-toggle" class="menu-toggle" aria-label="Toggle week menu" aria-expanded="false">
+            <span></span>
+            <span></span>
+            <span></span>
+        </button>
+        <ul id="week-list" class="week-list" hidden></ul>
+    </div>
+
+    <nav class="game-bar" aria-label="Brush menu">
+        <button type="button" class="game-bar-item" data-tool="obstacle" aria-pressed="false">Obstacle</button>
+        <button type="button" class="game-bar-item" data-tool="food" aria-pressed="false">Food</button>
+        <button type="button" class="game-bar-item" data-tool="group" aria-pressed="false">Group</button>
+        <button type="button" class="game-bar-item" data-tool="erase" aria-pressed="false">Eraser</button>
+        <span class="game-bar-sep"></span>
+        <div id="palette" class="palette" aria-label="Group color"></div>
+        <button type="button" id="clear-btn" class="game-bar-item">Clear</button>
+    </nav>
+
+    <script src="../menu.js"></script>
+    <script src="week-8.js"></script>
+</body>
+
+</html>

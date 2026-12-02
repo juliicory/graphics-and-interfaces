@@ -74,6 +74,14 @@ canvas {
     font-size: 14px;
     text-align: left;
     cursor: pointer;
+    box-sizing: border-box;
+    text-decoration: none;
+    font-family: sans-serif;
+}
+
+#week-index {
+    width: 200px;
+    margin: 40px auto;
 }
 
 .week-option:hover {

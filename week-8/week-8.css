@@ -1,0 +1,67 @@
+#game-canvas {
+    touch-action: none;
+}
+
+.game-bar {
+    position: fixed;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    z-index: 100;
+    display: flex;
+    justify-content: center;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 10px;
+    background: rgba(20, 20, 20, 0.95);
+    font-family: sans-serif;
+}
+
+.game-bar-item {
+    padding: 8px 20px;
+    background: rgba(255, 255, 255, 0.1);
+    border: 1px solid rgba(255, 255, 255, 0.3);
+    border-radius: 6px;
+    color: #fff;
+    font-size: 14px;
+    cursor: pointer;
+}
+
+.game-bar-item:hover {
+    background: rgba(255, 255, 255, 0.2);
+}
+
+.game-bar-item.active {
+    background: rgba(255, 255, 255, 0.35);
+    font-weight: 600;
+}
+
+.game-bar-sep {
+    width: 1px;
+    align-self: stretch;
+    background: rgba(255, 255, 255, 0.3);
+}
+
+.palette {
+    display: flex;
+    gap: 6px;
+}
+
+.swatch {
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    border: 2px solid rgba(255, 255, 255, 0.3);
+    border-radius: 50%;
+    cursor: pointer;
+}
+
+.swatch:hover {
+    border-color: rgba(255, 255, 255, 0.7);
+}
+
+.swatch.active {
+    border-color: #fff;
+    box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.35);
+}

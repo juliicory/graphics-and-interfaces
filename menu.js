@@ -1,19 +1,31 @@
-// Burger menu: lets the page switch between each week's script.
-// Scripts are reloaded (not hot-swapped) because they declare top-level
-// consts (canvas, gl, mouse, ...) that would clash if injected twice.
+// Burger menu: links to each week's own page.
+// On index.html (no burger), the same links are rendered as a plain list.
 (function () {
     const WEEKS = [
-        { label: "Week 1", file: "week-1.js" },
-        { label: "Week 2", file: "week-2.js" },
-        { label: "Week 6", file: "week-6.js" }
+        { label: "Week 1", href: "week-1.html" },
+        { label: "Week 2", href: "week-2.html" },
+        { label: "Week 6", href: "week-6.html" },
+        { label: "Week 8", href: "week-8/week-8.html" }
     ];
-    const STORAGE_KEY = "selectedWeek";
-    const DEFAULT_WEEK = WEEKS[WEEKS.length - 1].file;
 
-    const currentWeek = localStorage.getItem(STORAGE_KEY) || DEFAULT_WEEK;
+    // Resolve links against this script's location so they work from subfolders.
+    const base = document.currentScript.src;
 
     const toggle = document.getElementById("menu-toggle");
-    const list = document.getElementById("week-list");
+    const list = document.getElementById("week-list") || document.getElementById("week-index");
+
+    WEEKS.forEach((week) => {
+        const li = document.createElement("li");
+        const a = document.createElement("a");
+        a.className = "week-option";
+        a.href = new URL(week.href, base).href;
+        a.textContent = week.label;
+        if (new URL(a.href).pathname === location.pathname) a.classList.add("active");
+        li.appendChild(a);
+        list.appendChild(li);
+    });
+
+    if (!toggle) return;
 
     function openMenu() {
         list.hidden = false;
@@ -24,27 +36,6 @@
         list.hidden = true;
         toggle.setAttribute("aria-expanded", "false");
     }
-
-    WEEKS.forEach((week) => {
-        const li = document.createElement("li");
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "week-option";
-        btn.textContent = week.label;
-        if (week.file === currentWeek) btn.classList.add("active");
-
-        btn.addEventListener("click", () => {
-            if (week.file === currentWeek) {
-                closeMenu();
-                return;
-            }
-            localStorage.setItem(STORAGE_KEY, week.file);
-            location.reload();
-        });
-
-        li.appendChild(btn);
-        list.appendChild(li);
-    });
 
     toggle.addEventListener("click", (e) => {
         e.stopPropagation();
@@ -57,9 +48,4 @@
             closeMenu();
         }
     });
-
-    // Load the currently selected week's script.
-    const script = document.createElement("script");
-    script.src = currentWeek;
-    document.body.appendChild(script);
 })();

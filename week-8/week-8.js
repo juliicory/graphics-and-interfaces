@@ -201,6 +201,7 @@ clearBtn.addEventListener("click", () => {
     sprites = [];
     popups = [];
     arrows = [];
+    deathMarks = [];
     obstacleLines = [];
     obstacleDirty = foodDirty = true;
     history = [];
@@ -211,11 +212,17 @@ clearBtn.addEventListener("click", () => {
 // seconds it drops an arrow at its current position pointing along its heading.
 // Counting by creation order (not list position) keeps the same sprites marked
 // as others die and are born.
-const ARROW_EVERY = 20;
+const ARROW_EVERY = 50;
 const ARROW_INTERVAL = 3; // seconds between dropped arrows
 const ARROW_LIFE = 10;    // seconds an arrow stays (fading over its last second, like the text)
 const MAX_ARROWS = 400;
 let arrows = [];
+
+// A large transparent circle marks where a sprite died, in its group color.
+const DEATH_LIFE = 7;      // seconds a death circle stays (fading over its last second)
+const DEATH_RADIUS = 8;   // px
+const MAX_DEATH_MARKS = 300;
+let deathMarks = [];
 let spriteCounter = 0;
 
 function newSprite(x, y, sp, energy = 0.8) {
@@ -660,6 +667,8 @@ function stepSprites(dt) {
     sprites = sprites.filter((s) => {
         if (s.energy > 0) return true;
         say("death", s.x, s.y);
+        deathMarks.push({ x: s.x, y: s.y, color: SPECIES[s.species].color, life: DEATH_LIFE });
+        if (deathMarks.length > MAX_DEATH_MARKS) deathMarks.shift();
         return false;
     });
     stats.deaths += before - sprites.length;
@@ -687,7 +696,7 @@ function hash01(n) {
     return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 }
 
-// Each obstacle segment is drawn as three parallel lines that together make up
+// Each obstacle segment is drawn as two parallel lines that together make up
 // its thickness. Every line has its own outline, and all widths jitter
 // independently. All outlines are drawn first, then all fills, so neighbouring
 // segments don't paint outlines over each other's fills.
@@ -704,8 +713,8 @@ function renderObstacles() {
         // thickness jitters, re-rolled at JITTER_FPS
         if (!l.j || jitterNow) {
             const roll = () => 1 + (Math.random() - 0.5) * 2 * OBSTACLE_JITTER;
-            l.j = [roll(), roll(), roll()]; // line widths
-            l.o = [roll(), roll(), roll()]; // outline widths
+            l.j = [roll(), roll()]; // line widths
+            l.o = [roll(), roll()]; // outline widths
         }
         // the lines thin out as sprites eat through the cell under them
         const health = Math.max(0.1, wallHp[cy * cols + cx]);
@@ -717,8 +726,8 @@ function renderObstacles() {
         const ny = len > 0 ? dx / len : 1;
 
         // tile widths (outline included) sit side by side across the thickness
-        const tiles = l.j.map((j) => (OBSTACLE_WIDTH * health * j) / 3);
-        const total = tiles[0] + tiles[1] + tiles[2];
+        const tiles = l.j.map((j) => (OBSTACLE_WIDTH * health * j) / 2);
+        const total = tiles[0] + tiles[1];
         let offset = -total / 2;
         tiles.forEach((tile, k) => {
             const centre = offset + tile / 2;
@@ -784,6 +793,23 @@ function drawWorld() {
         obstacleDirty = false;
     }
     ctx.drawImage(obstacleCanvas, 0, 0);
+
+    // death circles: large and transparent, fading out like the text labels
+    ctx.strokeStyle = "#000";
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([]);
+    deathMarks.forEach((d) => {
+        // the fill is faint; the black outline is fully opaque until it fades
+        const fade = Math.min(1, d.life);
+        ctx.fillStyle = d.color;
+        ctx.beginPath();
+        ctx.arc(d.x, d.y, DEATH_RADIUS, 0, Math.PI * 2);
+        ctx.globalAlpha = 0.3 * fade;
+        ctx.fill();
+        ctx.globalAlpha = fade;
+        ctx.stroke();
+    });
+    ctx.globalAlpha = 1;
 
     // dropped arrows: chunky filled shapes with a black outline, centred on the
     // spot where they were left
@@ -917,6 +943,8 @@ function frame(now) {
     popups = popups.filter((p) => p.life > 0);
     arrows.forEach((ar) => (ar.life -= dt));
     arrows = arrows.filter((ar) => ar.life > 0);
+    deathMarks.forEach((d) => (d.life -= dt));
+    deathMarks = deathMarks.filter((d) => d.life > 0);
 
     sampleTimer += dt;
     if (sampleTimer >= 0.5) {

@@ -4,18 +4,15 @@ const bar = document.querySelector(".game-bar");
 const toolBtns = document.querySelectorAll("[data-tool]");
 const palette = document.querySelector("#palette");
 const clearBtn = document.querySelector("#clear-btn");
+const foodStrengthInput = document.querySelector("#food-strength");
+const trailFadeInput = document.querySelector("#trail-fade");
+const colorJitterInput = document.querySelector("#color-jitter");
+const speedInput = document.querySelector("#particle-speed");
 
-// Random background color, chosen each time the page loads.
-// Hue is anywhere from 329° (pink) through red and orange to 55° (yellow),
-// wrapping past 0°. Saturation 26-100% and lightness 42-85% are the HSL
-// bounds of the original HSV range (S 30-80%, V 70-100%).
-const HUE_START = 350;
-const HUE_SPAN = 360 - 329 + 55;
-
-const hue = (HUE_START + Math.random() * HUE_SPAN) % 360;
-const sat = 26 + Math.random() * 50;
-const light = 60 + Math.random() * 50;
-const bgColor = `hsl(${hue}, ${sat}%, ${light}%)`;
+// Background color.
+const bgColor = "#EBE3CC";
+const OBSTACLE_FILL = bgColor; // inside of the obstacle lines
+const OBSTACLE_OUTLINE = "#C8C1AD"; // outline: the background, about 15% darker
 
 // ------------------------------------------------------------
 // World: a coarse grid for terrain, free-moving agents on top
@@ -24,13 +21,31 @@ const bgColor = `hsl(${hue}, ${sat}%, ${light}%)`;
 const CELL = 10;
 const MAX_SPRITES = 1000;
 
+// Tunable values: trails and food. (Particle speeds are in BOID below;
+// obstacle look is with the other obstacle constants further down.)
+const TRAIL_ALPHA = 0.1; // normal trail opacity
+const TRAIL_FADE = 0.01; // starting value of the trail fade slider: share of trail opacity removed every 0.5s (slider range 0-0.1)
+const EAT_TRAIL_ALPHA = 0.8; // trail opacity while the sprite is eating
+const FOOD_FIRST = 0.7; // starting value of the food slider: food added at the brush centre on a cell's first pass (0..1)
+const FOOD_STROKE = 0.2; // food added at the brush centre per later pass over existing food
+const FOOD_OFFSET = 0.6; // width of the random circle offset within a cell, in cells
+const EROSION_RATE = 0.35; // obstacle health lost per second while a sprite pushes on it (0 = never wears away)
+const EAT_RATE = 0.3; // food a sprite eats per second (30% slower than the original 0.6)
+const COLOR_JITTER = { hue: 25, sat: 20, light: 15 }; // widest colour variation at slider = 1: +/- degrees of hue / % points
+const COLOR_JITTER_START = 1; // starting value of the colour jitter slider (0 = none, 1 = full COLOR_JITTER)
+const SPEED_START = 1; // starting value of the particle speed slider (0 = paused, 1 = normal)
+const FOOD_SPEED_BOOST = 1.1; // speed multiplier while a particle detects food and heads for it
+const FOOD_FPS = 10; // how often the food layer redraws
+const ENERGY_OPACITY = true; // true: particles fade paler as their energy drops
+const DEATH_FADE = 1; // seconds a dying particle takes to fade out
+
 // Boid parameters: speeds are px/s, weights scale each steering rule.
 const BOID = {
-    minSpeed: 18,
-    maxSpeed: 40,
+    minSpeed: 6.912, // 38.4% of the original 18
+    maxSpeed: 15.36, // 38.4% of the original 40
     maxForce: 160,
     perception: 50, // px: how far a boid sees flockmates
-    separation: 8, // px: personal space (also the hard minimum distance)
+    separation: 5, // px: personal space (also the hard minimum distance)
     sepWeight: 0.5,
     aliWeight: 0.3,
     cohWeight: 0.3,
@@ -38,7 +53,7 @@ const BOID = {
     wallWeight: 3,
     wander: 50, // random jitter acceleration
     attract: 1, // rad/s: original pull toward own group, turns heading toward its center
-    jitterRange: 16, // px: sprites this close bias each other's jitter apart
+    jitterRange: 15, // px: sprites this close bias each other's jitter apart
     wobble: 3, // rad/s: random heading drift, like the original wandering movement
 };
 const BUCKET = BOID.perception; // spatial-grid cell size for neighbour lookups
@@ -65,6 +80,7 @@ let trailCanvas = document.createElement("canvas");
 let trailCtx = trailCanvas.getContext("2d");
 let trailFadeTimer = 0;
 let sprites = [];
+let dying = []; // particles that just died, fading out: { x, y, species, age }
 // Obstacles are collision cells underneath, but drawn as short line segments
 // whose thickness jitters every frame. A segment disappears once the cell at
 // its midpoint is carved away or erased.
@@ -77,7 +93,6 @@ const obstacleCanvas = document.createElement("canvas");
 const obstacleCtx = obstacleCanvas.getContext("2d");
 const foodCanvas = document.createElement("canvas");
 const foodCtx = foodCanvas.getContext("2d");
-const FOOD_FPS = 10;
 let obstacleDirty = true;
 let foodDirty = true;
 let foodTimer = 0;
@@ -89,17 +104,35 @@ const OBSTACLE_JITTER = 0.5; // thickness varies by +/- this fraction
 const JITTER_FPS = 10; // obstacle thickness re-rolls this many times a second
 let jitterTimer = 0;
 let jitterNow = false; // true on the frame the thickness should change
-let popups = []; // short-lived text labels ("conflict", "eat", "block") at event sites
-const MAX_POPUPS = 150;
-const POPUP_LIFE = 4; // seconds a label stays on screen
-
-function say(text, x, y) {
-    if (popups.length < MAX_POPUPS) popups.push({ text, x, y, life: POPUP_LIFE });
-}
-
 const stats = { fights: 0, joins: 0, births: 0, deaths: 0, carved: 0 };
 let history = [];
 let sampleTimer = 0;
+
+// the food slider sets how much food a cell gets on its first pass
+// the speed slider scales the time the particles live in: 0 pauses them completely
+let speedScale = SPEED_START;
+speedInput.value = SPEED_START;
+speedInput.addEventListener("input", () => {
+    speedScale = Number(speedInput.value);
+});
+
+let colorJitter = COLOR_JITTER_START;
+colorJitterInput.value = COLOR_JITTER_START;
+colorJitterInput.addEventListener("input", () => {
+    colorJitter = Number(colorJitterInput.value);
+});
+
+let trailFade = TRAIL_FADE;
+trailFadeInput.value = TRAIL_FADE;
+trailFadeInput.addEventListener("input", () => {
+    trailFade = Number(trailFadeInput.value);
+});
+
+let foodFirst = FOOD_FIRST;
+foodStrengthInput.value = FOOD_FIRST;
+foodStrengthInput.addEventListener("input", () => {
+    foodFirst = Number(foodStrengthInput.value);
+});
 
 function resize() {
     const old = { cols, rows, wall, wallHp, food };
@@ -118,7 +151,7 @@ function resize() {
     trailCtx.drawImage(prevTrail, 0, 0);
     trailCtx.lineWidth = 2;
     trailCtx.lineCap = "round";
-    trailCtx.globalAlpha = 0.3; // paths are a see-through version of the group color
+    trailCtx.globalAlpha = TRAIL_ALPHA; // paths are a see-through version of the group color
     // the bottom bar covers part of the canvas, so the world stops above it
     cols = Math.floor(window.innerWidth / CELL);
     rows = Math.floor((window.innerHeight - bar.offsetHeight) / CELL);
@@ -199,31 +232,12 @@ clearBtn.addEventListener("click", () => {
     food.fill(0);
     trailCtx.clearRect(0, 0, trailCanvas.width, trailCanvas.height);
     sprites = [];
-    popups = [];
-    arrows = [];
-    deathMarks = [];
+    dying = [];
     obstacleLines = [];
     obstacleDirty = foodDirty = true;
     history = [];
     Object.keys(stats).forEach((k) => (stats[k] = 0));
 });
-
-// Every ARROW_EVERYth sprite ever created leaves a trail: every ARROW_INTERVAL
-// seconds it drops an arrow at its current position pointing along its heading.
-// Counting by creation order (not list position) keeps the same sprites marked
-// as others die and are born.
-const ARROW_EVERY = 50;
-const ARROW_INTERVAL = 3; // seconds between dropped arrows
-const ARROW_LIFE = 10;    // seconds an arrow stays (fading over its last second, like the text)
-const MAX_ARROWS = 400;
-let arrows = [];
-
-// A large transparent circle marks where a sprite died, in its group color.
-const DEATH_LIFE = 7;      // seconds a death circle stays (fading over its last second)
-const DEATH_RADIUS = 8;   // px
-const MAX_DEATH_MARKS = 300;
-let deathMarks = [];
-let spriteCounter = 0;
 
 function newSprite(x, y, sp, energy = 0.8) {
     const a = Math.random() * Math.PI * 2;
@@ -233,7 +247,6 @@ function newSprite(x, y, sp, energy = 0.8) {
         y: Math.max(0, Math.min(rows * CELL - 1, y)),
         vx: Math.cos(a) * v,
         vy: Math.sin(a) * v,
-        id: ++spriteCounter,
         species: sp,
         energy,
         cool: 0,
@@ -241,7 +254,44 @@ function newSprite(x, y, sp, energy = 0.8) {
         // bold sprites don't dodge obstacles, so they are the ones that carve paths
         bold: Math.random() < 0.3,
         side: Math.random() < 0.5 ? 1 : -1,
+        // fixed random colour offsets (-1..1), so each particle keeps its own shade
+        jh: Math.random() * 2 - 1,
+        js: Math.random() * 2 - 1,
+        jl: Math.random() * 2 - 1,
     };
+}
+
+function hexToHsl(hex) {
+    const r = parseInt(hex.slice(1, 3), 16) / 255;
+    const g = parseInt(hex.slice(3, 5), 16) / 255;
+    const b = parseInt(hex.slice(5, 7), 16) / 255;
+    const max = Math.max(r, g, b);
+    const min = Math.min(r, g, b);
+    const l = (max + min) / 2;
+    const d = max - min;
+    if (d === 0) return { h: 0, s: 0, l: l * 100 };
+    const s = d / (1 - Math.abs(2 * l - 1));
+    let h;
+    if (max === r) h = ((g - b) / d) % 6;
+    else if (max === g) h = (b - r) / d + 2;
+    else h = (r - g) / d + 4;
+    return { h: (h * 60 + 360) % 360, s: s * 100, l: l * 100 };
+}
+SPECIES.forEach((sp) => (sp.hsl = hexToHsl(sp.color)));
+
+// A particle's own shade of its group colour (cached until it changes group).
+function spriteColor(s) {
+    if (s.colSp !== s.species || s.colAmt !== colorJitter) {
+        const { h, s: sat, l } = SPECIES[s.species].hsl;
+        const k = colorJitter;
+        const hh = (h + s.jh * COLOR_JITTER.hue * k + 360) % 360;
+        const ss = Math.max(0, Math.min(100, sat + s.js * COLOR_JITTER.sat * k));
+        const ll = Math.max(0, Math.min(100, l + s.jl * COLOR_JITTER.light * k));
+        s.col = `hsl(${hh}, ${ss}%, ${ll}%)`;
+        s.colSp = s.species;
+        s.colAmt = colorJitter;
+    }
+    return s.col;
 }
 
 function spawn(x, y, sp) {
@@ -250,6 +300,10 @@ function spawn(x, y, sp) {
     sprites.push(s);
     return s;
 }
+
+// Food passes in progress: cells the brush covered on the previous dab.
+let passes = new Map();      // cell -> { base: food when the pass began, best: strongest falloff so far }
+let nextPasses = new Map();
 
 // Paint terrain / erase in a small round brush around a pixel position.
 function paint(px, py) {
@@ -269,12 +323,28 @@ function paint(px, py) {
                 wallHp[i] = 1;
                 food[i] = 0;
             } else if (tool === "food") {
-                if (!wall[i]) food[i] = 1;
+                // slider at 0: the food brush places nothing at all
+                if (wall[i] || foodFirst <= 0) continue;
+                // strongest at the middle of the brush, fading linearly outward.
+                // Each time the brush sweeps over a cell counts as one pass: it adds
+                // to what was there when the pass began, using the strongest part of
+                // the brush that touched it. Leaving the cell and coming back is a new pass.
+                const pass = passes.get(i) || { base: food[i], best: 0 };
+                nextPasses.set(i, pass);
+                pass.best = Math.max(pass.best, 1 - Math.sqrt(dx * dx + dy * dy) / (r + 1));
+                const gain = pass.base > 0 ? FOOD_STROKE : foodFirst;
+                const target = Math.min(1, pass.base + gain * pass.best);
+                if (target > food[i]) food[i] = target;
             } else if (tool === "erase") {
                 wall[i] = 0;
                 food[i] = 0;
             }
         }
+    }
+    if (tool === "food") {
+        // cells the brush no longer covers end their pass
+        [passes, nextPasses] = [nextPasses, passes];
+        nextPasses.clear();
     }
     if (tool === "erase") {
         sprites = sprites.filter((s) => Math.hypot(s.x - px, s.y - py) > r * CELL);
@@ -323,6 +393,7 @@ gameCanvas.addEventListener("pointerdown", (e) => {
     if (!tool) return;
     gameCanvas.setPointerCapture(e.pointerId);
     painting = true;
+    passes.clear();
     travelled = 0;
     last = { x: e.clientX, y: e.clientY };
     apply(last.x, last.y);
@@ -353,29 +424,6 @@ gameCanvas.addEventListener("pointercancel", stopPainting);
 // ------------------------------------------------------------
 // Simulation
 // ------------------------------------------------------------
-
-function stepTerrain(dt) {
-    const grow = 0.05 * dt;
-    const seed = 0.02 * dt;
-    for (let y = 0; y < rows; y++) {
-        for (let x = 0; x < cols; x++) {
-            const i = y * cols + x;
-            const f = food[i];
-            if (f <= 0) continue;
-            // food regrows toward full, and full patches spread to a neighbour
-            if (f < 1) {
-                food[i] = Math.min(1, f + grow);
-            } else if (Math.random() < seed) {
-                const nx = x + Math.floor(Math.random() * 3) - 1;
-                const ny = y + Math.floor(Math.random() * 3) - 1;
-                if (inGrid(nx, ny)) {
-                    const j = ny * cols + nx;
-                    if (!wall[j] && food[j] === 0) food[j] = 0.2;
-                }
-            }
-        }
-    }
-}
 
 // Heading toward the most attractive nearby food, or null.
 function foodHeading(s) {
@@ -420,16 +468,16 @@ function meet(a, b) {
     winner.energy -= 0.15;
     a.cool = b.cool = 1;
     stats.fights++;
-    say("conflict", (a.x + b.x) / 2, (a.y + b.y) / 2);
 }
 
 // Adds a boid steering force: accelerate toward moving at maxSpeed along (dx, dy).
 const accel = { x: 0, y: 0 };
+let speedMul = 1; // speed multiplier for the particle being updated (food boost)
 function steer(s, dx, dy, weight) {
     const m = Math.hypot(dx, dy);
     if (m === 0) return;
-    accel.x += ((dx / m) * BOID.maxSpeed - s.vx) * weight;
-    accel.y += ((dy / m) * BOID.maxSpeed - s.vy) * weight;
+    accel.x += ((dx / m) * BOID.maxSpeed * speedMul - s.vx) * weight;
+    accel.y += ((dy / m) * BOID.maxSpeed * speedMul - s.vy) * weight;
 }
 
 // Turn a sprite's velocity by an angle (radians).
@@ -467,18 +515,8 @@ function stepSprites(dt) {
 
     sprites.forEach((s) => {
         s.energy -= 0.02 * dt;
-        s.sayCool = Math.max(0, (s.sayCool || 0) - dt);
-
-        // marked sprites drop a heading arrow every few seconds; each starts its
-        // cycle at a random point so they don't all drop at the same moment
-        if (s.id % ARROW_EVERY === 0) {
-            s.arrowTimer = (s.arrowTimer === undefined ? Math.random() * ARROW_INTERVAL : s.arrowTimer) - dt;
-            if (s.arrowTimer <= 0) {
-                s.arrowTimer = ARROW_INTERVAL;
-                arrows.push({ x: s.x, y: s.y, angle: Math.atan2(s.vy, s.vx), color: SPECIES[s.species].color, life: ARROW_LIFE });
-                if (arrows.length > MAX_ARROWS) arrows.shift();
-            }
-        }
+        // faster while food is detected and the particle is heading for it
+        speedMul = s.fh !== undefined && s.fh !== null ? FOOD_SPEED_BOOST : 1;
 
         // look at nearby sprites: flockmates feed the three boid rules,
         // sprites of another species may start a fight
@@ -579,7 +617,7 @@ function stepSprites(dt) {
         s.vx += accel.x * dt;
         s.vy += accel.y * dt;
         const v = Math.hypot(s.vx, s.vy) || 1;
-        const clamped = Math.max(BOID.minSpeed, Math.min(BOID.maxSpeed, v));
+        const clamped = Math.max(BOID.minSpeed * speedMul, Math.min(BOID.maxSpeed * speedMul, v));
         s.vx *= clamped / v;
         s.vy *= clamped / v;
 
@@ -599,14 +637,12 @@ function stepSprites(dt) {
 
         // eat
         const here = cellAt(s.x, s.y);
+        let eating = false;
         if (food[here] > 0) {
-            const eat = Math.min(food[here], 0.6 * dt);
+            eating = true;
+            const eat = Math.min(food[here], EAT_RATE * dt);
             food[here] -= eat;
             s.energy += eat * 0.8;
-            if (s.sayCool === 0) {
-                say("eat", s.x, s.y);
-                s.sayCool = 2;
-            }
         }
 
         // move; pushing against an obstacle slowly wears it away
@@ -618,11 +654,7 @@ function stepSprites(dt) {
         } else {
             const next = cellAt(nx, ny);
             if (wall[next] && !wall[here]) {
-                wallHp[next] -= 0.35 * dt;
-                if (s.sayCool === 0) {
-                    say("block", s.x, s.y);
-                    s.sayCool = 2;
-                }
+                wallHp[next] -= EROSION_RATE * dt;
                 if (wallHp[next] <= 0) {
                     wall[next] = 0;
                     stats.carved++;
@@ -643,10 +675,13 @@ function stepSprites(dt) {
                     s.ty = ny;
                 } else if (Math.hypot(nx - s.tx, ny - s.ty) >= 4) {
                     trailCtx.strokeStyle = SPECIES[s.species].color;
+                    // the line is stronger while the sprite is eating
+                    if (eating) trailCtx.globalAlpha = EAT_TRAIL_ALPHA;
                     trailCtx.beginPath();
                     trailCtx.moveTo(s.tx, s.ty);
                     trailCtx.lineTo(nx, ny);
                     trailCtx.stroke();
+                    trailCtx.globalAlpha = TRAIL_ALPHA;
                     s.tx = nx;
                     s.ty = ny;
                 }
@@ -658,7 +693,6 @@ function stepSprites(dt) {
             s.energy *= 0.5;
             born.push(newSprite(s.x, s.y, s.species, s.energy));
             stats.births++;
-            say("spawn", s.x, s.y);
         }
         s.energy = Math.min(s.energy, 1.6);
     });
@@ -666,9 +700,7 @@ function stepSprites(dt) {
     const before = sprites.length;
     sprites = sprites.filter((s) => {
         if (s.energy > 0) return true;
-        say("death", s.x, s.y);
-        deathMarks.push({ x: s.x, y: s.y, color: SPECIES[s.species].color, life: DEATH_LIFE });
-        if (deathMarks.length > MAX_DEATH_MARKS) deathMarks.shift();
+        dying.push({ x: s.x, y: s.y, color: spriteColor(s), age: 0 });
         return false;
     });
     stats.deaths += before - sprites.length;
@@ -687,14 +719,6 @@ function sample() {
 // ------------------------------------------------------------
 // Drawing
 // ------------------------------------------------------------
-
-// Stable pseudo-random number in [0, 1) from an integer, so each food circle
-// keeps its size from frame to frame.
-function hash01(n) {
-    let h = Math.imul(n ^ (n >>> 16), 0x45d9f3b);
-    h = Math.imul(h ^ (h >>> 16), 0x45d9f3b);
-    return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
-}
 
 // Each obstacle segment is drawn as two parallel lines that together make up
 // its thickness. Every line has its own outline, and all widths jitter
@@ -746,7 +770,7 @@ function renderObstacles() {
 
     obstacleLines = alive; // segments over carved or erased cells are gone for good
     obstacleCtx.lineCap = "round";
-    [["#6f6f6f", "outer"], ["lightgrey", "inner"]].forEach(([color, key]) => {
+    [[OBSTACLE_OUTLINE, "outer"], [OBSTACLE_FILL, "inner"]].forEach(([color, key]) => {
         obstacleCtx.strokeStyle = color;
         parts.forEach((p) => {
             obstacleCtx.lineWidth = p[key];
@@ -758,19 +782,28 @@ function renderObstacles() {
     });
 }
 
+// Stable pseudo-random number in [0, 1) from an integer, so each food circle
+// keeps its offset from frame to frame.
+function hash01(n) {
+    let h = Math.imul(n ^ (n >>> 16), 0x45d9f3b);
+    h = Math.imul(h ^ (h >>> 16), 0x45d9f3b);
+    return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+
 function renderFood() {
     foodCtx.clearRect(0, 0, foodCanvas.width, foodCanvas.height);
     for (let y = 0; y < rows; y++) {
         for (let x = 0; x < cols; x++) {
             const i = y * cols + x;
             if (!wall[i] && food[i] > 0) {
-                // a circle centred in the cell; each cell has its own fixed size,
-                // and the circle shrinks as the food is eaten
-                const hash = hash01(i);
-                const radius = (CELL / 2) * (0.4 + 0.8 * hash) * (0.4 + 0.6 * food[i]);
-                foodCtx.fillStyle = `rgba(58, 125, 68, ${0.2 + 0.8 * food[i]})`;
+                // a circle centred in the cell, sized directly by the food amount
+                const radius = (CELL / 2) * food[i];
+                // fixed slight random offset per cell so the grid isn't visible
+                const ox = (hash01(i) - 0.5) * FOOD_OFFSET * CELL;
+                const oy = (hash01(i + 7919) - 0.5) * FOOD_OFFSET * CELL;
+                foodCtx.fillStyle = `rgba(58, 125, 68, ${Math.min(1, 0.1 + 0.9 * food[i])})`;
                 foodCtx.beginPath();
-                foodCtx.arc(x * CELL + CELL / 2, y * CELL + CELL / 2, radius, 0, Math.PI * 2);
+                foodCtx.arc(x * CELL + CELL / 2 + ox, y * CELL + CELL / 2 + oy, radius, 0, Math.PI * 2);
                 foodCtx.fill();
             }
         }
@@ -794,72 +827,21 @@ function drawWorld() {
     }
     ctx.drawImage(obstacleCanvas, 0, 0);
 
-    // death circles: large and transparent, fading out like the text labels
-    ctx.strokeStyle = "#000";
-    ctx.lineWidth = 1.5;
-    ctx.setLineDash([]);
-    deathMarks.forEach((d) => {
-        // the fill is faint; the black outline is fully opaque until it fades
-        const fade = Math.min(1, d.life);
-        ctx.fillStyle = d.color;
-        ctx.beginPath();
-        ctx.arc(d.x, d.y, DEATH_RADIUS, 0, Math.PI * 2);
-        ctx.globalAlpha = 0.3 * fade;
-        ctx.fill();
-        ctx.globalAlpha = fade;
-        ctx.stroke();
-    });
-    ctx.globalAlpha = 1;
-
-    // dropped arrows: chunky filled shapes with a black outline, centred on the
-    // spot where they were left
-    const half = 19.125;   // half the arrow length
-    const shaft = 3.5;     // half the shaft thickness
-    const headLen = 12;
-    const headHalf = 8;    // half the arrowhead width
-    ctx.lineWidth = 1.5;
-    ctx.lineJoin = "round";
-    ctx.strokeStyle = "#000";
-    arrows.forEach((ar) => {
-        ctx.save();
-        ctx.translate(ar.x, ar.y);
-        ctx.rotate(ar.angle);
-        ctx.globalAlpha = Math.min(1, ar.life);
-        ctx.fillStyle = ar.color;
-        ctx.beginPath();
-        ctx.moveTo(-half, -shaft);
-        ctx.lineTo(half - headLen, -shaft);
-        ctx.lineTo(half - headLen, -headHalf);
-        ctx.lineTo(half, 0);
-        ctx.lineTo(half - headLen, headHalf);
-        ctx.lineTo(half - headLen, shaft);
-        ctx.lineTo(-half, shaft);
-        ctx.closePath();
-        ctx.fill();
-        ctx.stroke();
-        ctx.restore();
-    });
-
     sprites.forEach((s) => {
-        ctx.fillStyle = SPECIES[s.species].color;
-        ctx.globalAlpha = 0.45 + 0.55 * Math.min(1, s.energy);
+        ctx.fillStyle = spriteColor(s);
+        ctx.globalAlpha = ENERGY_OPACITY ? 0.45 + 0.55 * Math.min(1, s.energy) : 1;
         ctx.beginPath();
         ctx.arc(s.x, s.y, 2, 0, Math.PI * 2);
         ctx.fill();
     });
-    ctx.globalAlpha = 1;
-
-
-    ctx.font = "13px sans-serif";
-    ctx.textAlign = "center";
-    popups.forEach((p) => {
-        ctx.globalAlpha = Math.min(1, p.life);
-        ctx.fillStyle = "#222";
-        // drifts upward as it fades
-        ctx.fillText(p.text, p.x, p.y - 8);
+    dying.forEach((d) => {
+        ctx.fillStyle = d.color;
+        ctx.globalAlpha = 1 - d.age / DEATH_FADE;
+        ctx.beginPath();
+        ctx.arc(d.x, d.y, 2, 0, Math.PI * 2);
+        ctx.fill();
     });
     ctx.globalAlpha = 1;
-    ctx.textAlign = "left";
 }
 
 function drawLine(values, max, x0, y0, w, h) {
@@ -927,24 +909,19 @@ function frame(now) {
         foodTimer = 0;
         foodDirty = true;
     }
-    stepTerrain(dt);
     trailFadeTimer += dt;
     if (trailFadeTimer >= 0.5) {
         trailFadeTimer = 0;
         trailCtx.globalCompositeOperation = "destination-out";
         trailCtx.globalAlpha = 1;
-        trailCtx.fillStyle = "rgba(0, 0, 0, 0.05)";
+        trailCtx.fillStyle = `rgba(0, 0, 0, ${trailFade})`;
         trailCtx.fillRect(0, 0, trailCanvas.width, trailCanvas.height);
         trailCtx.globalCompositeOperation = "source-over";
-        trailCtx.globalAlpha = 0.3;
+        trailCtx.globalAlpha = TRAIL_ALPHA;
     }
-    stepSprites(dt);
-    popups.forEach((p) => (p.life -= dt));
-    popups = popups.filter((p) => p.life > 0);
-    arrows.forEach((ar) => (ar.life -= dt));
-    arrows = arrows.filter((ar) => ar.life > 0);
-    deathMarks.forEach((d) => (d.life -= dt));
-    deathMarks = deathMarks.filter((d) => d.life > 0);
+    if (speedScale > 0) stepSprites(dt * speedScale);
+    dying.forEach((d) => (d.age += dt));
+    dying = dying.filter((d) => d.age < DEATH_FADE);
 
     sampleTimer += dt;
     if (sampleTimer >= 0.5) {

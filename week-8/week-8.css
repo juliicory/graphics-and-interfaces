@@ -37,6 +37,34 @@
     font-weight: 600;
 }
 
+/* a tool button with its own control stacked underneath */
+.game-bar-col {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: center;
+    gap: 8px;
+}
+
+.game-bar-col .palette {
+    justify-content: center;
+}
+
+.game-bar-label {
+    color: #fff;
+    font-size: 12px;
+    text-align: center;
+}
+
+.game-bar-slider {
+    display: flex;
+}
+
+.game-bar-slider input {
+    width: 100%;
+    margin: 0;
+}
+
 .game-bar-sep {
     width: 1px;
     align-self: stretch;

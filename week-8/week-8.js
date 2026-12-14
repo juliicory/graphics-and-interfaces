@@ -129,7 +129,7 @@ let particlesVisible = PARTICLES_VISIBLE_START;
 function showParticlesState() {
     particlesBtn.setAttribute("aria-pressed", String(particlesVisible));
     particlesBtn.classList.toggle("active", particlesVisible);
-    particlesBtn.textContent = particlesVisible ? "Particles: on" : "Particles: off";
+    particlesBtn.textContent = particlesVisible ? "Hide" : "Show";
 }
 showParticlesState();
 particlesBtn.addEventListener("click", () => {
@@ -183,8 +183,8 @@ foodWidthInput.addEventListener("input", () => {
 function resize() {
     const old = { cols, rows, wall, wallHp, food };
 
-    // the side bar takes the left edge; the world fills the rest of the window
-    gameCanvas.width = window.innerWidth - bar.offsetWidth;
+    // the side bar floats over the world, which fills the whole window
+    gameCanvas.width = window.innerWidth;
     gameCanvas.height = window.innerHeight;
     obstacleCanvas.width = foodCanvas.width = gameCanvas.width;
     obstacleCanvas.height = foodCanvas.height = gameCanvas.height;
@@ -241,10 +241,46 @@ const SPAWN_SPACING = 56; // px of drag between spawned groups
 
 // The colour palette is a popup that slides up above the Particles button.
 function setPaletteOpen(open) {
+    // open toward the side of the bar that has room on screen
+    palette.classList.toggle("flip", bar.getBoundingClientRect().right + 270 > window.innerWidth);
     palette.classList.toggle("open", open);
     const groupBtn = document.querySelector('[data-tool="group"]');
     groupBtn.setAttribute("aria-expanded", String(open));
 }
+
+// Drag the side bar anywhere on screen by grabbing its background (not a control).
+let barDrag = null;
+bar.addEventListener("pointerdown", (e) => {
+    if (e.target.closest("button, input, canvas, .palette")) return;
+    const r = bar.getBoundingClientRect();
+    barDrag = { dx: e.clientX - r.left, dy: e.clientY - r.top };
+    bar.setPointerCapture(e.pointerId);
+    bar.classList.add("dragging");
+});
+bar.addEventListener("pointermove", (e) => {
+    if (!barDrag) return;
+    placeBar(e.clientX - barDrag.dx, e.clientY - barDrag.dy);
+});
+function endBarDrag() {
+    barDrag = null;
+    bar.classList.remove("dragging");
+}
+bar.addEventListener("pointerup", endBarDrag);
+bar.addEventListener("pointercancel", endBarDrag);
+
+// move the bar, keeping it fully inside the window
+function placeBar(x, y) {
+    const maxX = Math.max(0, window.innerWidth - bar.offsetWidth);
+    const maxY = Math.max(0, window.innerHeight - bar.offsetHeight);
+    bar.style.left = Math.max(0, Math.min(maxX, x)) + "px";
+    bar.style.top = Math.max(0, Math.min(maxY, y)) + "px";
+    bar.style.maxHeight = window.innerHeight + "px";
+    if (palette.classList.contains("open")) setPaletteOpen(true);
+}
+window.addEventListener("resize", () => {
+    const r = bar.getBoundingClientRect();
+    placeBar(r.left, r.top);
+});
 
 toolBtns.forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -474,21 +510,35 @@ windInput.addEventListener("input", () => {
     wind.strength = Number(windInput.value);
 });
 
+// The compass is its own small canvas in the side bar. Drag the arrow to turn the wind.
+const compassCanvas = document.querySelector("#compass");
+const compassCtx = compassCanvas.getContext("2d");
+const COMPASS_SIZE = 100; // css px
 const COMPASS_R = 38;
-function compassCentre() {
-    return { x: gameCanvas.width - 16 - COMPASS_R - 10, y: 16 + COMPASS_R + 10 };
-}
+const dpr = window.devicePixelRatio || 1;
+compassCanvas.width = COMPASS_SIZE * dpr;
+compassCanvas.height = COMPASS_SIZE * dpr;
+compassCtx.scale(dpr, dpr);
+
 let draggingCompass = false;
-function pointOnCompass(px, py) {
-    const c = compassCentre();
-    return Math.hypot(px - c.x, py - c.y) <= COMPASS_R + 12;
-}
-function setWindFromPointer(px, py) {
-    const c = compassCentre();
-    if (Math.hypot(px - c.x, py - c.y) < 2) return;
-    wind.angle = Math.atan2(py - c.y, px - c.x);
+function setWindFromPointer(e) {
+    const r = compassCanvas.getBoundingClientRect();
+    const dx = e.clientX - (r.left + r.width / 2);
+    const dy = e.clientY - (r.top + r.height / 2);
+    if (Math.hypot(dx, dy) < 2) return;
+    wind.angle = Math.atan2(dy, dx);
     updateWind();
 }
+compassCanvas.addEventListener("pointerdown", (e) => {
+    compassCanvas.setPointerCapture(e.pointerId);
+    draggingCompass = true;
+    setWindFromPointer(e);
+});
+compassCanvas.addEventListener("pointermove", (e) => {
+    if (draggingCompass) setWindFromPointer(e);
+});
+compassCanvas.addEventListener("pointerup", () => (draggingCompass = false));
+compassCanvas.addEventListener("pointercancel", () => (draggingCompass = false));
 
 // pointer position in canvas coordinates (the canvas sits to the right of the side bar)
 function pt(e) {
@@ -498,13 +548,6 @@ function pt(e) {
 
 gameCanvas.addEventListener("pointerdown", (e) => {
     setPaletteOpen(false); // just start drawing with the colour that is already selected
-    if (pointOnCompass(pt(e).x, pt(e).y)) {
-        // grabbing the compass turns the wind arrow instead of painting
-        gameCanvas.setPointerCapture(e.pointerId);
-        draggingCompass = true;
-        setWindFromPointer(pt(e).x, pt(e).y);
-        return;
-    }
     if (!tool) return;
     gameCanvas.setPointerCapture(e.pointerId);
     painting = true;
@@ -514,10 +557,6 @@ gameCanvas.addEventListener("pointerdown", (e) => {
 });
 
 gameCanvas.addEventListener("pointermove", (e) => {
-    if (draggingCompass) {
-        setWindFromPointer(pt(e).x, pt(e).y);
-        return;
-    }
     if (!painting) return;
     if (tool === "group") {
         // spawn a group every SPAWN_SPACING pixels of drag
@@ -533,7 +572,6 @@ gameCanvas.addEventListener("pointermove", (e) => {
 });
 
 function stopPainting() {
-    draggingCompass = false;
     painting = false;
     last = null;
 }
@@ -1004,49 +1042,58 @@ function drawLine(values, max, x0, y0, w, h) {
     ctx.stroke();
 }
 
-// Compass in the top-right corner: the arrow points where the wind blows, and
-// is longer the stronger the wind is. Drag it to turn the wind.
+// Draws the compass in the side bar: the arrow points where the wind blows, and
+// is longer the stronger the wind is.
 function drawCompass() {
-    const c = compassCentre();
+    const g = compassCtx;
+    const c = { x: COMPASS_SIZE / 2, y: COMPASS_SIZE / 2 };
     const R = COMPASS_R;
-    ctx.fillStyle = "rgba(20, 20, 20, 0.8)";
-    ctx.beginPath();
-    ctx.arc(c.x, c.y, R + 10, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.35)";
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(c.x, c.y, R, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.fillStyle = "#fff";
-    ctx.font = "11px sans-serif";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText("N", c.x, c.y - R + 9);
-    ctx.fillText("S", c.x, c.y + R - 9);
-    ctx.fillText("E", c.x + R - 9, c.y);
-    ctx.fillText("W", c.x - R + 9, c.y);
+    g.clearRect(0, 0, COMPASS_SIZE, COMPASS_SIZE);
+    // frosted-glass face, matching the rest of the UI
+    const face = g.createLinearGradient(0, c.y - R - 10, 0, c.y + R + 10);
+    face.addColorStop(0, "rgba(255, 255, 255, 0.9)");
+    face.addColorStop(1, "rgba(255, 255, 255, 0.55)");
+    g.fillStyle = face;
+    g.beginPath();
+    g.arc(c.x, c.y, R + 10, 0, Math.PI * 2);
+    g.fill();
+    g.strokeStyle = "rgba(255, 255, 255, 0.9)";
+    g.lineWidth = 2;
+    g.beginPath();
+    g.arc(c.x, c.y, R + 10, 0, Math.PI * 2);
+    g.stroke();
+    g.strokeStyle = "rgba(86, 148, 198, 0.5)";
+    g.lineWidth = 1.5;
+    g.beginPath();
+    g.arc(c.x, c.y, R, 0, Math.PI * 2);
+    g.stroke();
+    g.fillStyle = "#235272";
+    g.font = "600 11px 'Segoe UI', system-ui, sans-serif";
+    g.textAlign = "center";
+    g.textBaseline = "middle";
+    g.fillText("N", c.x, c.y - R + 9);
+    g.fillText("S", c.x, c.y + R - 9);
+    g.fillText("E", c.x + R - 9, c.y);
+    g.fillText("W", c.x - R + 9, c.y);
 
     const len = R * (0.3 + 0.55 * wind.strength);
     const tx = c.x + wind.x * len;
     const ty = c.y + wind.y * len;
-    ctx.strokeStyle = "#ffd166";
-    ctx.fillStyle = "#ffd166";
-    ctx.lineWidth = 3;
-    ctx.lineCap = "round";
-    ctx.beginPath();
-    ctx.moveTo(c.x, c.y);
-    ctx.lineTo(tx, ty);
-    ctx.stroke();
+    g.strokeStyle = "#0d9c82";
+    g.fillStyle = "#0d9c82";
+    g.lineWidth = 3;
+    g.lineCap = "round";
+    g.beginPath();
+    g.moveTo(c.x, c.y);
+    g.lineTo(tx, ty);
+    g.stroke();
     const head = 8;
-    ctx.beginPath();
-    ctx.moveTo(tx, ty);
-    ctx.lineTo(tx - Math.cos(wind.angle - 0.45) * head, ty - Math.sin(wind.angle - 0.45) * head);
-    ctx.lineTo(tx - Math.cos(wind.angle + 0.45) * head, ty - Math.sin(wind.angle + 0.45) * head);
-    ctx.closePath();
-    ctx.fill();
-    ctx.textAlign = "start";
-    ctx.textBaseline = "alphabetic";
+    g.beginPath();
+    g.moveTo(tx, ty);
+    g.lineTo(tx - Math.cos(wind.angle - 0.45) * head, ty - Math.sin(wind.angle - 0.45) * head);
+    g.lineTo(tx - Math.cos(wind.angle + 0.45) * head, ty - Math.sin(wind.angle + 0.45) * head);
+    g.closePath();
+    g.fill();
 }
 
 // Live graph of the populations and food over time, plus event counters.

@@ -23,33 +23,43 @@
     <button type="button" id="pause-btn" class="game-bar-item pause-btn"></button>
 
     <nav class="game-bar" aria-label="Brush menu">
-        <div class="game-bar-col">
-            <button type="button" class="game-bar-item" data-tool="obstacle" aria-pressed="false">Obstacle</button>
-        </div>
-        <div class="game-bar-col">
+        <div class="game-bar-grip" title="Drag to move the menu"></div>
+        <div class="game-bar-group">
             <button type="button" class="game-bar-item" data-tool="food" aria-pressed="false">Food</button>
-            <label class="game-bar-slider" title="Food brush width">
-                <input type="range" id="food-width" min="1" max="8" step="0.5" value="2" aria-label="Food brush width">
-            </label>
+            <div class="game-bar-col">
+                <span class="game-bar-label">Food width</span>
+                <label class="game-bar-slider" title="Food brush width">
+                    <input type="range" id="food-width" min="1" max="8" step="0.5" value="2" aria-label="Food brush width">
+                </label>
+            </div>
         </div>
-        <div class="game-bar-col">
-            <button type="button" class="game-bar-item" data-tool="group" aria-pressed="false" aria-expanded="false">Particles</button>
-            <div id="palette" class="palette" aria-label="Particle color"></div>
+        <div class="game-bar-group">
+            <div class="game-bar-col">
+                <button type="button" class="game-bar-item" data-tool="group" aria-pressed="false" aria-expanded="false">Particles</button>
+                <div id="palette" class="palette" aria-label="Particle color"></div>
+            </div>
+            <button type="button" id="particles-toggle" class="game-bar-item" aria-label="Show or hide particles" aria-pressed="true">Hide</button>
+            <div class="game-bar-col">
+                <span class="game-bar-label">Particle speed</span>
+                <label class="game-bar-slider" title="0 = paused, 1 = normal speed">
+                    <input type="range" id="particle-speed" min="0" max="1" step="0.01" value="1" aria-label="Particle speed">
+                </label>
+            </div>
+            <div class="game-bar-col">
+                <span class="game-bar-label">Color jitter</span>
+                <label class="game-bar-slider" title="How much each particle's colour varies from its group colour">
+                    <input type="range" id="color-jitter" min="0" max="1" step="0.01" value="1" aria-label="Particle color jitter">
+                </label>
+            </div>
         </div>
-        <div class="game-bar-col">
-            <button type="button" class="game-bar-item" data-tool="erase" aria-pressed="false">Eraser</button>
-        </div>
-        <div class="game-bar-col">
-            <span class="game-bar-label">Particle speed</span>
-            <label class="game-bar-slider" title="0 = paused, 1 = normal speed">
-                <input type="range" id="particle-speed" min="0" max="1" step="0.01" value="1" aria-label="Particle speed">
-            </label>
-        </div>
-        <div class="game-bar-col">
-            <span class="game-bar-label">Wind strength</span>
-            <label class="game-bar-slider" title="Wind strength (drag the compass arrow to set its direction)">
-                <input type="range" id="wind-strength" min="0" max="1" step="0.01" value="0.3" aria-label="Wind strength">
-            </label>
+        <div class="game-bar-group">
+            <canvas id="compass" title="Drag the arrow to set the wind direction" aria-label="Wind direction compass"></canvas>
+            <div class="game-bar-col">
+                <span class="game-bar-label">Wind strength</span>
+                <label class="game-bar-slider" title="Wind strength">
+                    <input type="range" id="wind-strength" min="0" max="1" step="0.01" value="0.3" aria-label="Wind strength">
+                </label>
+            </div>
         </div>
         <div class="game-bar-col">
             <span class="game-bar-label">Trail fade</span>
@@ -57,16 +67,8 @@
                 <input type="range" id="trail-fade" min="0" max="0.1" step="0.001" value="0.035" aria-label="Trail fade speed">
             </label>
         </div>
-        <div class="game-bar-col">
-            <span class="game-bar-label">Color jitter</span>
-            <label class="game-bar-slider" title="How much each particle's colour varies from its group colour">
-                <input type="range" id="color-jitter" min="0" max="1" step="0.01" value="1" aria-label="Particle color jitter">
-            </label>
-        </div>
-        <div class="game-bar-col">
-            <button type="button" id="particles-toggle" class="game-bar-item" aria-pressed="true">Particles: on</button>
-        </div>
-        <span class="game-bar-sep"></span>
+        <button type="button" class="game-bar-item" data-tool="obstacle" aria-pressed="false">Obstacle</button>
+        <button type="button" class="game-bar-item" data-tool="erase" aria-pressed="false">Eraser</button>
         <button type="button" id="clear-btn" class="game-bar-item">Clear</button>
     </nav>
 

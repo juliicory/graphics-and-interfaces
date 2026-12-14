@@ -4,10 +4,13 @@ const bar = document.querySelector(".game-bar");
 const toolBtns = document.querySelectorAll("[data-tool]");
 const palette = document.querySelector("#palette");
 const clearBtn = document.querySelector("#clear-btn");
-const foodStrengthInput = document.querySelector("#food-strength");
+const foodWidthInput = document.querySelector("#food-width");
 const trailFadeInput = document.querySelector("#trail-fade");
 const colorJitterInput = document.querySelector("#color-jitter");
 const speedInput = document.querySelector("#particle-speed");
+const particlesBtn = document.querySelector("#particles-toggle");
+const pauseBtn = document.querySelector("#pause-btn");
+const windInput = document.querySelector("#wind-strength");
 
 // Background color.
 const bgColor = "#EBE3CC";
@@ -26,15 +29,27 @@ const MAX_SPRITES = 1000;
 const TRAIL_ALPHA = 0.1; // normal trail opacity
 const TRAIL_FADE = 0.01; // starting value of the trail fade slider: share of trail opacity removed every 0.5s (slider range 0-0.1)
 const EAT_TRAIL_ALPHA = 0.8; // trail opacity while the sprite is eating
-const FOOD_FIRST = 0.7; // starting value of the food slider: food added at the brush centre on a cell's first pass (0..1)
+const FOOD_FIRST = 1.0; // max food strength: added at the brush centre on a cell's first pass, fading out toward the edge (0..1)
+const FOOD_BRUSH_START = 2; // starting value of the food slider: brush radius in cells (slider range 1-8)
 const FOOD_STROKE = 0.2; // food added at the brush centre per later pass over existing food
 const FOOD_OFFSET = 0.6; // width of the random circle offset within a cell, in cells
 const EROSION_RATE = 0.35; // obstacle health lost per second while a sprite pushes on it (0 = never wears away)
 const EAT_RATE = 0.3; // food a sprite eats per second (30% slower than the original 0.6)
 const COLOR_JITTER = { hue: 25, sat: 20, light: 15 }; // widest colour variation at slider = 1: +/- degrees of hue / % points
 const COLOR_JITTER_START = 1; // starting value of the colour jitter slider (0 = none, 1 = full COLOR_JITTER)
+const PARTICLES_VISIBLE_START = true; // whether particles are drawn when the page loads
 const SPEED_START = 1; // starting value of the particle speed slider (0 = paused, 1 = normal)
 const FOOD_SPEED_BOOST = 1.1; // speed multiplier while a particle detects food and heads for it
+// Fights depend on how full the world is (population / MAX_SPRITES).
+const FIGHT_START = 0.5; // below this share of MAX_SPRITES nobody fights
+const FIGHT_OCCASIONAL_AT = 0.8; // here fights happen only occasionally...
+const FIGHT_OCCASIONAL_CHANCE = 0.25; // ...i.e. this chance per meeting (once a second per pair)
+const FIGHT_TO_DEATH_AT = 1; // at a full population every meeting is a fight to the death
+const SHOW_GRAPH = false; // top-right population graph and counters (temporarily hidden)
+const WIND_ANGLE_START = 0; // starting wind direction, degrees (0 = east, 90 = south)
+const WIND_STRENGTH_START = 0.0; // starting wind strength (0..1)
+const WIND_FORCE = 5; // sideways push on particles at full wind (px/s^2)
+const WIND_SPEED = 0.2; // at full wind: +/- this share of speed when moving with / against the wind
 const FOOD_FPS = 10; // how often the food layer redraws
 const ENERGY_OPACITY = true; // true: particles fade paler as their energy drops
 const DEATH_FADE = 1; // seconds a dying particle takes to fade out
@@ -109,11 +124,41 @@ let history = [];
 let sampleTimer = 0;
 
 // the food slider sets how much food a cell gets on its first pass
+// the particle toggle only hides the drawing; the simulation keeps running
+let particlesVisible = PARTICLES_VISIBLE_START;
+function showParticlesState() {
+    particlesBtn.setAttribute("aria-pressed", String(particlesVisible));
+    particlesBtn.classList.toggle("active", particlesVisible);
+    particlesBtn.textContent = particlesVisible ? "Particles: on" : "Particles: off";
+}
+showParticlesState();
+particlesBtn.addEventListener("click", () => {
+    particlesVisible = !particlesVisible;
+    showParticlesState();
+});
+
 // the speed slider scales the time the particles live in: 0 pauses them completely
 let speedScale = SPEED_START;
 speedInput.value = SPEED_START;
+let resumeSpeed = SPEED_START > 0 ? SPEED_START : 1; // speed to go back to when un-pausing
+
+// the pause button always reflects the slider: paused exactly when speed is 0
+function showPauseState() {
+    const paused = speedScale === 0;
+    pauseBtn.textContent = paused ? "\u25B6" : "\u275A\u275A";
+    pauseBtn.setAttribute("aria-label", paused ? "Play" : "Pause");
+}
+showPauseState();
 speedInput.addEventListener("input", () => {
     speedScale = Number(speedInput.value);
+    if (speedScale > 0) resumeSpeed = speedScale;
+    showPauseState();
+});
+// clicking pauses at the current speed, and plays again at that same speed
+pauseBtn.addEventListener("click", () => {
+    speedScale = speedScale > 0 ? 0 : resumeSpeed;
+    speedInput.value = speedScale;
+    showPauseState();
 });
 
 let colorJitter = COLOR_JITTER_START;
@@ -128,16 +173,18 @@ trailFadeInput.addEventListener("input", () => {
     trailFade = Number(trailFadeInput.value);
 });
 
-let foodFirst = FOOD_FIRST;
-foodStrengthInput.value = FOOD_FIRST;
-foodStrengthInput.addEventListener("input", () => {
-    foodFirst = Number(foodStrengthInput.value);
+// the food slider sets how wide the food brush is
+let foodRadius = FOOD_BRUSH_START;
+foodWidthInput.value = FOOD_BRUSH_START;
+foodWidthInput.addEventListener("input", () => {
+    foodRadius = Number(foodWidthInput.value);
 });
 
 function resize() {
     const old = { cols, rows, wall, wallHp, food };
 
-    gameCanvas.width = window.innerWidth;
+    // the side bar takes the left edge; the world fills the rest of the window
+    gameCanvas.width = window.innerWidth - bar.offsetWidth;
     gameCanvas.height = window.innerHeight;
     obstacleCanvas.width = foodCanvas.width = gameCanvas.width;
     obstacleCanvas.height = foodCanvas.height = gameCanvas.height;
@@ -152,9 +199,8 @@ function resize() {
     trailCtx.lineWidth = 2;
     trailCtx.lineCap = "round";
     trailCtx.globalAlpha = TRAIL_ALPHA; // paths are a see-through version of the group color
-    // the bottom bar covers part of the canvas, so the world stops above it
-    cols = Math.floor(window.innerWidth / CELL);
-    rows = Math.floor((window.innerHeight - bar.offsetHeight) / CELL);
+    cols = Math.floor(gameCanvas.width / CELL);
+    rows = Math.floor(gameCanvas.height / CELL);
 
     wall = new Uint8Array(cols * rows);
     wallHp = new Float32Array(cols * rows);
@@ -193,9 +239,23 @@ let last = null;
 let travelled = 0;
 const SPAWN_SPACING = 56; // px of drag between spawned groups
 
+// The colour palette is a popup that slides up above the Particles button.
+function setPaletteOpen(open) {
+    palette.classList.toggle("open", open);
+    const groupBtn = document.querySelector('[data-tool="group"]');
+    groupBtn.setAttribute("aria-expanded", String(open));
+}
+
 toolBtns.forEach((btn) => {
     btn.addEventListener("click", () => {
+        if (btn.dataset.tool === "group" && tool === "group") {
+            // already the active brush: pressing again just opens / closes the colour menu
+            setPaletteOpen(!palette.classList.contains("open"));
+            return;
+        }
         tool = tool === btn.dataset.tool ? null : btn.dataset.tool;
+        // opening the Particles brush slides the menu up (the last colour stays selected)
+        setPaletteOpen(tool === "group");
         toolBtns.forEach((b) => {
             const on = b.dataset.tool === tool;
             b.classList.toggle("active", on);
@@ -216,6 +276,7 @@ const swatches = SPECIES.map((sp, i) => {
     btn.addEventListener("click", () => {
         species = i;
         showSpecies();
+        setPaletteOpen(false);
     });
     palette.appendChild(btn);
     return btn;
@@ -301,18 +362,47 @@ function spawn(x, y, sp) {
     return s;
 }
 
-// Food passes in progress: cells the brush covered on the previous dab.
-let passes = new Map();      // cell -> { base: food when the pass began, best: strongest falloff so far }
-let nextPasses = new Map();
-
 // Paint terrain / erase in a small round brush around a pixel position.
-function paint(px, py) {
+// Food brush: a soft round brush that builds up as it travels. Each step adds
+// food in proportion to how far the brush moved and how close the cell is to
+// the centre (linear fade to the edge), so a straight sweep through the middle
+// of empty ground leaves FOOD_FIRST there, and every later sweep (or scribble)
+// over it adds FOOD_STROKE more, up to 1. `step` is the distance moved, in px.
+function paintFood(px, py, step) {
+    if (FOOD_FIRST <= 0) return;
+    const rho = (foodRadius + 1) * CELL; // brush reaches this far from the centre
+    const reach = Math.ceil(foodRadius) + 1;
+    const cx = Math.floor(px / CELL);
+    const cy = Math.floor(py / CELL);
+    for (let dy = -reach; dy <= reach; dy++) {
+        for (let dx = -reach; dx <= reach; dx++) {
+            const x = cx + dx;
+            const y = cy + dy;
+            if (!inGrid(x, y)) continue;
+            const i = y * cols + x;
+            if (wall[i]) continue;
+            const d = Math.hypot((x + 0.5) * CELL - px, (y + 0.5) * CELL - py);
+            const fall = 1 - d / rho;
+            if (fall <= 0) continue;
+            const k = (fall * step) / rho;
+            if (food[i] < FOOD_FIRST) food[i] = Math.min(FOOD_FIRST, food[i] + FOOD_FIRST * k);
+            else food[i] = Math.min(1, food[i] + FOOD_STROKE * k);
+        }
+    }
+}
+
+function paint(px, py, step = CELL / 2) {
     obstacleDirty = foodDirty = true;
+    if (tool === "food") {
+        paintFood(px, py, step);
+        return;
+    }
     const cx = Math.floor(px / CELL);
     const cy = Math.floor(py / CELL);
     const r = tool === "obstacle" ? 1 : 2;
-    for (let dy = -r; dy <= r; dy++) {
-        for (let dx = -r; dx <= r; dx++) {
+    const reach = r;
+    for (let dy = -reach; dy <= reach; dy++) {
+        for (let dx = -reach; dx <= reach; dx++) {
             if (dx * dx + dy * dy > r * r + 1) continue;
             const x = cx + dx;
             const y = cy + dy;
@@ -322,29 +412,11 @@ function paint(px, py) {
                 wall[i] = 1;
                 wallHp[i] = 1;
                 food[i] = 0;
-            } else if (tool === "food") {
-                // slider at 0: the food brush places nothing at all
-                if (wall[i] || foodFirst <= 0) continue;
-                // strongest at the middle of the brush, fading linearly outward.
-                // Each time the brush sweeps over a cell counts as one pass: it adds
-                // to what was there when the pass began, using the strongest part of
-                // the brush that touched it. Leaving the cell and coming back is a new pass.
-                const pass = passes.get(i) || { base: food[i], best: 0 };
-                nextPasses.set(i, pass);
-                pass.best = Math.max(pass.best, 1 - Math.sqrt(dx * dx + dy * dy) / (r + 1));
-                const gain = pass.base > 0 ? FOOD_STROKE : foodFirst;
-                const target = Math.min(1, pass.base + gain * pass.best);
-                if (target > food[i]) food[i] = target;
             } else if (tool === "erase") {
                 wall[i] = 0;
                 food[i] = 0;
             }
         }
-    }
-    if (tool === "food") {
-        // cells the brush no longer covers end their pass
-        [passes, nextPasses] = [nextPasses, passes];
-        nextPasses.clear();
     }
     if (tool === "erase") {
         sprites = sprites.filter((s) => Math.hypot(s.x - px, s.y - py) > r * CELL);
@@ -385,36 +457,83 @@ function paintLine(x0, y0, x1, y1) {
                 y1: y0 + ((y1 - y0) * k) / steps,
             });
         }
-        paint(x0 + ((x1 - x0) * k) / steps, y0 + ((y1 - y0) * k) / steps);
+        paint(x0 + ((x1 - x0) * k) / steps, y0 + ((y1 - y0) * k) / steps, dist / steps);
     }
 }
 
+// Wind: a vector with a direction (set by dragging the compass arrow) and a
+// strength (set by the slider). x / y are the unit direction it blows toward.
+const wind = { angle: (WIND_ANGLE_START * Math.PI) / 180, strength: WIND_STRENGTH_START, x: 1, y: 0 };
+function updateWind() {
+    wind.x = Math.cos(wind.angle);
+    wind.y = Math.sin(wind.angle);
+}
+updateWind();
+windInput.value = wind.strength;
+windInput.addEventListener("input", () => {
+    wind.strength = Number(windInput.value);
+});
+
+const COMPASS_R = 38;
+function compassCentre() {
+    return { x: gameCanvas.width - 16 - COMPASS_R - 10, y: 16 + COMPASS_R + 10 };
+}
+let draggingCompass = false;
+function pointOnCompass(px, py) {
+    const c = compassCentre();
+    return Math.hypot(px - c.x, py - c.y) <= COMPASS_R + 12;
+}
+function setWindFromPointer(px, py) {
+    const c = compassCentre();
+    if (Math.hypot(px - c.x, py - c.y) < 2) return;
+    wind.angle = Math.atan2(py - c.y, px - c.x);
+    updateWind();
+}
+
+// pointer position in canvas coordinates (the canvas sits to the right of the side bar)
+function pt(e) {
+    const r = gameCanvas.getBoundingClientRect();
+    return { x: e.clientX - r.left, y: e.clientY - r.top };
+}
+
 gameCanvas.addEventListener("pointerdown", (e) => {
+    setPaletteOpen(false); // just start drawing with the colour that is already selected
+    if (pointOnCompass(pt(e).x, pt(e).y)) {
+        // grabbing the compass turns the wind arrow instead of painting
+        gameCanvas.setPointerCapture(e.pointerId);
+        draggingCompass = true;
+        setWindFromPointer(pt(e).x, pt(e).y);
+        return;
+    }
     if (!tool) return;
     gameCanvas.setPointerCapture(e.pointerId);
     painting = true;
-    passes.clear();
     travelled = 0;
-    last = { x: e.clientX, y: e.clientY };
+    last = { x: pt(e).x, y: pt(e).y };
     apply(last.x, last.y);
 });
 
 gameCanvas.addEventListener("pointermove", (e) => {
+    if (draggingCompass) {
+        setWindFromPointer(pt(e).x, pt(e).y);
+        return;
+    }
     if (!painting) return;
     if (tool === "group") {
         // spawn a group every SPAWN_SPACING pixels of drag
-        travelled += Math.hypot(e.clientX - last.x, e.clientY - last.y);
+        travelled += Math.hypot(pt(e).x - last.x, pt(e).y - last.y);
         if (travelled >= SPAWN_SPACING) {
             travelled = 0;
-            apply(e.clientX, e.clientY);
+            apply(pt(e).x, pt(e).y);
         }
     } else {
-        paintLine(last.x, last.y, e.clientX, e.clientY);
+        paintLine(last.x, last.y, pt(e).x, pt(e).y);
     }
-    last = { x: e.clientX, y: e.clientY };
+    last = { x: pt(e).x, y: pt(e).y };
 });
 
 function stopPainting() {
+    draggingCompass = false;
     painting = false;
     last = null;
 }
@@ -453,9 +572,32 @@ function foodHeading(s) {
 
 // Sprites of different species meet: they either fight or, if one is
 // starving, it may defect and join the other population.
+// Chance that two particles of different groups fight when they meet, from the
+// current population: 0 below FIGHT_START, rising to FIGHT_OCCASIONAL_CHANCE at
+// FIGHT_OCCASIONAL_AT, then to 1 at FIGHT_TO_DEATH_AT.
+function fightChance() {
+    const p = sprites.length / MAX_SPRITES;
+    if (p < FIGHT_START) return 0;
+    if (p < FIGHT_OCCASIONAL_AT) {
+        return (FIGHT_OCCASIONAL_CHANCE * (p - FIGHT_START)) / (FIGHT_OCCASIONAL_AT - FIGHT_START);
+    }
+    if (p >= FIGHT_TO_DEATH_AT) return 1;
+    return (
+        FIGHT_OCCASIONAL_CHANCE +
+        ((1 - FIGHT_OCCASIONAL_CHANCE) * (p - FIGHT_OCCASIONAL_AT)) / (FIGHT_TO_DEATH_AT - FIGHT_OCCASIONAL_AT)
+    );
+}
+
 function meet(a, b) {
+    const chance = fightChance();
+    if (chance === 0) return;
+    if (Math.random() >= chance) {
+        a.cool = b.cool = 1; // no fight this time; they ignore each other for a second
+        return;
+    }
+    const toDeath = sprites.length >= MAX_SPRITES * FIGHT_TO_DEATH_AT;
     const weak = a.energy < 0.3 ? a : b.energy < 0.3 ? b : null;
-    if (weak && Math.random() < 0.5) {
+    if (!toDeath && weak && Math.random() < 0.5) {
         weak.species = weak === a ? b.species : a.species;
         weak.cool = 2;
         stats.joins++;
@@ -464,7 +606,7 @@ function meet(a, b) {
     const powerA = a.energy * (0.7 + Math.random() * 0.6);
     const powerB = b.energy * (0.7 + Math.random() * 0.6);
     const [winner, loser] = powerA >= powerB ? [a, b] : [b, a];
-    loser.energy -= 0.5;
+    loser.energy = toDeath ? 0 : loser.energy - 0.5;
     winner.energy -= 0.15;
     a.cool = b.cool = 1;
     stats.fights++;
@@ -517,6 +659,11 @@ function stepSprites(dt) {
         s.energy -= 0.02 * dt;
         // faster while food is detected and the particle is heading for it
         speedMul = s.fh !== undefined && s.fh !== null ? FOOD_SPEED_BOOST : 1;
+        // wind: faster with it at your back, slower against it
+        if (wind.strength > 0) {
+            const along = (s.vx * wind.x + s.vy * wind.y) / (Math.hypot(s.vx, s.vy) || 1);
+            speedMul *= 1 + WIND_SPEED * wind.strength * along;
+        }
 
         // look at nearby sprites: flockmates feed the three boid rules,
         // sprites of another species may start a fight
@@ -601,6 +748,8 @@ function stepSprites(dt) {
         if (s.y > maxY - margin) steer(s, 0, -1, BOID.wallWeight);
 
         // random jitter, pushed away from close neighbours so it spreads sprites out
+        accel.x += wind.x * WIND_FORCE * wind.strength;
+        accel.y += wind.y * WIND_FORCE * wind.strength;
         accel.x += (Math.random() - 0.5) * 2 * BOID.wander;
         accel.y += (Math.random() - 0.5) * 2 * BOID.wander;
         const awayLen = Math.hypot(awayX, awayY);
@@ -827,14 +976,14 @@ function drawWorld() {
     }
     ctx.drawImage(obstacleCanvas, 0, 0);
 
-    sprites.forEach((s) => {
+    if (particlesVisible) sprites.forEach((s) => {
         ctx.fillStyle = spriteColor(s);
         ctx.globalAlpha = ENERGY_OPACITY ? 0.45 + 0.55 * Math.min(1, s.energy) : 1;
         ctx.beginPath();
         ctx.arc(s.x, s.y, 2, 0, Math.PI * 2);
         ctx.fill();
     });
-    dying.forEach((d) => {
+    if (particlesVisible) dying.forEach((d) => {
         ctx.fillStyle = d.color;
         ctx.globalAlpha = 1 - d.age / DEATH_FADE;
         ctx.beginPath();
@@ -853,6 +1002,51 @@ function drawLine(values, max, x0, y0, w, h) {
         else ctx.lineTo(x, y);
     });
     ctx.stroke();
+}
+
+// Compass in the top-right corner: the arrow points where the wind blows, and
+// is longer the stronger the wind is. Drag it to turn the wind.
+function drawCompass() {
+    const c = compassCentre();
+    const R = COMPASS_R;
+    ctx.fillStyle = "rgba(20, 20, 20, 0.8)";
+    ctx.beginPath();
+    ctx.arc(c.x, c.y, R + 10, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.35)";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(c.x, c.y, R, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = "#fff";
+    ctx.font = "11px sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("N", c.x, c.y - R + 9);
+    ctx.fillText("S", c.x, c.y + R - 9);
+    ctx.fillText("E", c.x + R - 9, c.y);
+    ctx.fillText("W", c.x - R + 9, c.y);
+
+    const len = R * (0.3 + 0.55 * wind.strength);
+    const tx = c.x + wind.x * len;
+    const ty = c.y + wind.y * len;
+    ctx.strokeStyle = "#ffd166";
+    ctx.fillStyle = "#ffd166";
+    ctx.lineWidth = 3;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.moveTo(c.x, c.y);
+    ctx.lineTo(tx, ty);
+    ctx.stroke();
+    const head = 8;
+    ctx.beginPath();
+    ctx.moveTo(tx, ty);
+    ctx.lineTo(tx - Math.cos(wind.angle - 0.45) * head, ty - Math.sin(wind.angle - 0.45) * head);
+    ctx.lineTo(tx - Math.cos(wind.angle + 0.45) * head, ty - Math.sin(wind.angle + 0.45) * head);
+    ctx.closePath();
+    ctx.fill();
+    ctx.textAlign = "start";
+    ctx.textBaseline = "alphabetic";
 }
 
 // Live graph of the populations and food over time, plus event counters.
@@ -930,7 +1124,8 @@ function frame(now) {
     }
 
     drawWorld();
-    drawHud();
+    if (SHOW_GRAPH) drawHud();
+    drawCompass();
     requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);

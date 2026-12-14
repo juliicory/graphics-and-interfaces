@@ -2,24 +2,39 @@
     touch-action: none;
 }
 
+/* the world sits to the right of the side bar */
+:root {
+    --bar-w: 170px;
+}
+
+#game-canvas {
+    position: fixed;
+    top: 0;
+    left: var(--bar-w);
+    width: calc(100vw - var(--bar-w));
+    height: 100vh;
+}
+
 .game-bar {
     position: fixed;
+    top: 0;
     bottom: 0;
     left: 0;
-    right: 0;
+    width: var(--bar-w);
+    box-sizing: border-box;
     z-index: 100;
     display: flex;
-    justify-content: center;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px;
-    padding: 10px;
+    flex-direction: column;
+    justify-content: flex-start;
+    align-items: stretch;
+    gap: 10px;
+    padding: 66px 12px 12px; /* top padding leaves room for the menu button */
     background: rgba(20, 20, 20, 0.95);
     font-family: sans-serif;
 }
 
 .game-bar-item {
-    padding: 8px 20px;
+    padding: 8px 12px;
     background: rgba(255, 255, 255, 0.1);
     border: 1px solid rgba(255, 255, 255, 0.3);
     border-radius: 6px;
@@ -30,6 +45,20 @@
 
 .game-bar-item:hover {
     background: rgba(255, 255, 255, 0.2);
+}
+
+.pause-btn {
+    position: fixed;
+    top: 10px;
+    left: calc(50% + var(--bar-w) / 2);
+    transform: translateX(-50%);
+    z-index: 100;
+    background: rgba(20, 20, 20, 0.85);
+    font-family: sans-serif;
+}
+
+.pause-btn:hover {
+    background: rgba(60, 60, 60, 0.9);
 }
 
 .game-bar-item.active {
@@ -46,8 +75,29 @@
     gap: 8px;
 }
 
+.game-bar-col {
+    position: relative;
+}
+
+/* colour menu: slides out to the right of the Particles button */
 .game-bar-col .palette {
-    justify-content: center;
+    position: absolute;
+    left: 100%;
+    top: 0;
+    margin-left: 20px;
+    padding: 8px 10px;
+    background: rgba(20, 20, 20, 0.95);
+    border-radius: 10px;
+    opacity: 0;
+    transform: translateX(-12px);
+    pointer-events: none;
+    transition: opacity 0.18s ease, transform 0.18s ease;
+}
+
+.game-bar-col .palette.open {
+    opacity: 1;
+    transform: translateX(0);
+    pointer-events: auto;
 }
 
 .game-bar-label {
@@ -66,7 +116,7 @@
 }
 
 .game-bar-sep {
-    width: 1px;
+    height: 1px;
     align-self: stretch;
     background: rgba(255, 255, 255, 0.3);
 }

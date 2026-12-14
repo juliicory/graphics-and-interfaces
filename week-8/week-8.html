@@ -20,19 +20,21 @@
         <ul id="week-list" class="week-list" hidden></ul>
     </div>
 
+    <button type="button" id="pause-btn" class="game-bar-item pause-btn"></button>
+
     <nav class="game-bar" aria-label="Brush menu">
         <div class="game-bar-col">
             <button type="button" class="game-bar-item" data-tool="obstacle" aria-pressed="false">Obstacle</button>
         </div>
         <div class="game-bar-col">
             <button type="button" class="game-bar-item" data-tool="food" aria-pressed="false">Food</button>
-            <label class="game-bar-slider" title="Food strength of the first stroke">
-                <input type="range" id="food-strength" min="0" max="1" step="0.01" value="0.7" aria-label="Food strength of the first stroke">
+            <label class="game-bar-slider" title="Food brush width">
+                <input type="range" id="food-width" min="1" max="8" step="0.5" value="2" aria-label="Food brush width">
             </label>
         </div>
         <div class="game-bar-col">
-            <button type="button" class="game-bar-item" data-tool="group" aria-pressed="false">Group</button>
-            <div id="palette" class="palette" aria-label="Group color"></div>
+            <button type="button" class="game-bar-item" data-tool="group" aria-pressed="false" aria-expanded="false">Particles</button>
+            <div id="palette" class="palette" aria-label="Particle color"></div>
         </div>
         <div class="game-bar-col">
             <button type="button" class="game-bar-item" data-tool="erase" aria-pressed="false">Eraser</button>
@@ -41,6 +43,12 @@
             <span class="game-bar-label">Particle speed</span>
             <label class="game-bar-slider" title="0 = paused, 1 = normal speed">
                 <input type="range" id="particle-speed" min="0" max="1" step="0.01" value="1" aria-label="Particle speed">
+            </label>
+        </div>
+        <div class="game-bar-col">
+            <span class="game-bar-label">Wind strength</span>
+            <label class="game-bar-slider" title="Wind strength (drag the compass arrow to set its direction)">
+                <input type="range" id="wind-strength" min="0" max="1" step="0.01" value="0.3" aria-label="Wind strength">
             </label>
         </div>
         <div class="game-bar-col">
@@ -54,6 +62,9 @@
             <label class="game-bar-slider" title="How much each particle's colour varies from its group colour">
                 <input type="range" id="color-jitter" min="0" max="1" step="0.01" value="1" aria-label="Particle color jitter">
             </label>
+        </div>
+        <div class="game-bar-col">
+            <button type="button" id="particles-toggle" class="game-bar-item" aria-pressed="true">Particles: on</button>
         </div>
         <span class="game-bar-sep"></span>
         <button type="button" id="clear-btn" class="game-bar-item">Clear</button>

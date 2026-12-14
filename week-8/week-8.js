@@ -3,7 +3,9 @@ const ctx = gameCanvas.getContext("2d");
 const bar = document.querySelector(".game-bar");
 const toolBtns = document.querySelectorAll("[data-tool]");
 const palette = document.querySelector("#palette");
+const foodPalette = document.querySelector("#food-palette");
 const clearBtn = document.querySelector("#clear-btn");
+const saveBtn = document.querySelector("#save-btn");
 const foodWidthInput = document.querySelector("#food-width");
 const trailFadeInput = document.querySelector("#trail-fade");
 const colorJitterInput = document.querySelector("#color-jitter");
@@ -30,7 +32,7 @@ const TRAIL_ALPHA = 0.1; // normal trail opacity
 const TRAIL_FADE = 0.01; // starting value of the trail fade slider: share of trail opacity removed every 0.5s (slider range 0-0.1)
 const EAT_TRAIL_ALPHA = 0.8; // trail opacity while the sprite is eating
 const FOOD_FIRST = 1.0; // max food strength: added at the brush centre on a cell's first pass, fading out toward the edge (0..1)
-const FOOD_BRUSH_START = 2; // starting value of the food slider: brush radius in cells (slider range 1-8)
+const FOOD_BRUSH_START = 2; // starting value of the food slider: brush radius in cells (slider range 0.7-8)
 const FOOD_STROKE = 0.2; // food added at the brush centre per later pass over existing food
 const FOOD_OFFSET = 0.6; // width of the random circle offset within a cell, in cells
 const EROSION_RATE = 0.35; // obstacle health lost per second while a sprite pushes on it (0 = never wears away)
@@ -47,9 +49,25 @@ const FIGHT_OCCASIONAL_CHANCE = 0.25; // ...i.e. this chance per meeting (once a
 const FIGHT_TO_DEATH_AT = 1; // at a full population every meeting is a fight to the death
 const SHOW_GRAPH = false; // top-right population graph and counters (temporarily hidden)
 const WIND_ANGLE_START = 0; // starting wind direction, degrees (0 = east, 90 = south)
-const WIND_STRENGTH_START = 0.0; // starting wind strength (0..1)
+const WIND_STRENGTH_START = 0.0; // starting wind strength (0..1); the slider sets the peak the wind swells up to
+const WIND_JITTER = 20; // degrees: total swing of the wind direction wobble (so +/- half of this around the chosen direction)
+const WIND_PERIOD = 8; // seconds for the wind to swell from 0 to its peak and back
 const WIND_FORCE = 5; // sideways push on particles at full wind (px/s^2)
 const WIND_SPEED = 0.2; // at full wind: +/- this share of speed when moving with / against the wind
+// Food comes in three colours. Each group of particles prefers one of them: it
+// heads for its preferred colour first, and only goes for the others when its own
+// is out of sight (they will still eat any colour).
+const FOOD_TYPES = [
+    { name: "Orange", color: "#d46719" },
+    { name: "Green", color: "#128044" },
+    { name: "Purple", color: "#9a2cb0" },
+];
+// preferred food (index into FOOD_TYPES) for each group in SPECIES order:
+// red, orange -> orange; yellow, green -> green; blue, indigo, violet -> purple
+const PREFERRED_FOOD = [0, 0, 1, 1, 2, 2, 2];
+const OTHER_FOOD_EAT = 0.5; // eating speed on a colour that isn't the group's preferred one (1 = same speed)
+const EAT_SLOW = 0.75; // after eating, a particle crawls at this share of its normal speed...
+const EAT_SLOW_TIME = 1; // ...for this many seconds before it starts searching again
 const FOOD_FPS = 10; // how often the food layer redraws
 const ENERGY_OPACITY = true; // true: particles fade paler as their energy drops
 const DEATH_FADE = 1; // seconds a dying particle takes to fade out
@@ -74,13 +92,13 @@ const BOID = {
 const BUCKET = BOID.perception; // spatial-grid cell size for neighbour lookups
 // One color per group, in rainbow order (ROYGBIV).
 const SPECIES = [
-    { name: "Red", color: "#d62828" },
-    { name: "Orange", color: "#f77f00" },
-    { name: "Yellow", color: "#f4c20d" },
-    { name: "Green", color: "#2d9a4a" },
-    { name: "Blue", color: "#1d4ed8" },
-    { name: "Indigo", color: "#4b0082" },
-    { name: "Violet", color: "#a855f7" },
+    { name: "Red", color: "#e32922" },
+    { name: "Orange", color: "#ff8200" },
+    { name: "Yellow", color: "#ffc60b" },
+    { name: "Green", color: "#309d3f" },
+    { name: "Blue", color: "#1f50b8" },
+    { name: "Indigo", color: "#50006e" },
+    { name: "Violet", color: "#b257d2" },
 ];
 
 let cols = 0;
@@ -88,6 +106,7 @@ let rows = 0;
 let wall;   // 1 where an obstacle is
 let wallHp; // obstacles wear down as sprites push against them
 let food;   // 0..1 amount per cell
+let foodType; // which FOOD_TYPES colour each cell holds
 
 // Paths sprites leave behind are drawn as lines onto their own layer, which
 // slowly fades out, so busy routes stay visible longer.
@@ -175,13 +194,14 @@ trailFadeInput.addEventListener("input", () => {
 
 // the food slider sets how wide the food brush is
 let foodRadius = FOOD_BRUSH_START;
+let foodColor = 0; // index into FOOD_TYPES, chosen from the food colour menu
 foodWidthInput.value = FOOD_BRUSH_START;
 foodWidthInput.addEventListener("input", () => {
     foodRadius = Number(foodWidthInput.value);
 });
 
 function resize() {
-    const old = { cols, rows, wall, wallHp, food };
+    const old = { cols, rows, wall, wallHp, food, foodType };
 
     // the side bar floats over the world, which fills the whole window
     gameCanvas.width = window.innerWidth;
@@ -205,6 +225,7 @@ function resize() {
     wall = new Uint8Array(cols * rows);
     wallHp = new Float32Array(cols * rows);
     food = new Float32Array(cols * rows);
+    foodType = new Uint8Array(cols * rows);
 
     if (old.wall) {
         for (let y = 0; y < Math.min(rows, old.rows); y++) {
@@ -214,6 +235,7 @@ function resize() {
                 wall[i] = old.wall[j];
                 wallHp[i] = old.wallHp[j];
                 food[i] = old.food[j];
+                foodType[i] = old.foodType[j];
             }
         }
     }
@@ -239,13 +261,19 @@ let last = null;
 let travelled = 0;
 const SPAWN_SPACING = 56; // px of drag between spawned groups
 
-// The colour palette is a popup that slides up above the Particles button.
-function setPaletteOpen(open) {
+// Each brush with a colour choice has a popup menu that slides out beside its button:
+// the Particles brush picks a group colour, the Food brush picks a food colour.
+const popups = { group: palette, food: foodPalette };
+let currentPopup = null; // which popup is open ("group", "food" or null)
+function openPopup(name) {
+    currentPopup = name;
     // open toward the side of the bar that has room on screen
-    palette.classList.toggle("flip", bar.getBoundingClientRect().right + 270 > window.innerWidth);
-    palette.classList.toggle("open", open);
-    const groupBtn = document.querySelector('[data-tool="group"]');
-    groupBtn.setAttribute("aria-expanded", String(open));
+    const flip = bar.getBoundingClientRect().right + 270 > window.innerWidth;
+    Object.entries(popups).forEach(([key, el]) => {
+        el.classList.toggle("flip", flip);
+        el.classList.toggle("open", key === name);
+        document.querySelector(`[data-tool="${key}"]`).setAttribute("aria-expanded", String(key === name));
+    });
 }
 
 // Drag the side bar anywhere on screen by grabbing its background (not a control).
@@ -275,7 +303,7 @@ function placeBar(x, y) {
     bar.style.left = Math.max(0, Math.min(maxX, x)) + "px";
     bar.style.top = Math.max(0, Math.min(maxY, y)) + "px";
     bar.style.maxHeight = window.innerHeight + "px";
-    if (palette.classList.contains("open")) setPaletteOpen(true);
+    if (currentPopup) openPopup(currentPopup);
 }
 window.addEventListener("resize", () => {
     const r = bar.getBoundingClientRect();
@@ -284,14 +312,15 @@ window.addEventListener("resize", () => {
 
 toolBtns.forEach((btn) => {
     btn.addEventListener("click", () => {
-        if (btn.dataset.tool === "group" && tool === "group") {
+        const name = btn.dataset.tool;
+        if (popups[name] && tool === name) {
             // already the active brush: pressing again just opens / closes the colour menu
-            setPaletteOpen(!palette.classList.contains("open"));
+            openPopup(currentPopup === name ? null : name);
             return;
         }
-        tool = tool === btn.dataset.tool ? null : btn.dataset.tool;
-        // opening the Particles brush slides the menu up (the last colour stays selected)
-        setPaletteOpen(tool === "group");
+        tool = tool === name ? null : name;
+        // choosing a brush with colours slides its menu out (the last colour stays selected)
+        openPopup(popups[tool] ? tool : null);
         toolBtns.forEach((b) => {
             const on = b.dataset.tool === tool;
             b.classList.toggle("active", on);
@@ -312,7 +341,7 @@ const swatches = SPECIES.map((sp, i) => {
     btn.addEventListener("click", () => {
         species = i;
         showSpecies();
-        setPaletteOpen(false);
+        openPopup(null);
     });
     palette.appendChild(btn);
     return btn;
@@ -322,6 +351,42 @@ function showSpecies() {
     swatches.forEach((b, i) => b.classList.toggle("active", i === species));
 }
 showSpecies();
+
+// Food palette: one swatch per food colour; the selected one is painted by the Food brush.
+const foodSwatches = FOOD_TYPES.map((f, i) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "swatch";
+    btn.title = f.name;
+    btn.setAttribute("aria-label", `${f.name} food`);
+    btn.style.background = f.color;
+    btn.addEventListener("click", () => {
+        foodColor = i;
+        showFoodColor();
+        openPopup(null);
+    });
+    foodPalette.appendChild(btn);
+    return btn;
+});
+
+function showFoodColor() {
+    foodSwatches.forEach((b, i) => b.classList.toggle("active", i === foodColor));
+}
+showFoodColor();
+
+// Save the world as it looks right now (background, trails, food, obstacles and particles) as a PNG.
+saveBtn.addEventListener("click", () => {
+    gameCanvas.toBlob((blob) => {
+        if (!blob) return;
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+        a.href = url;
+        a.download = `week-8-${stamp}.png`;
+        a.click();
+        URL.revokeObjectURL(url);
+    }, "image/png");
+});
 
 clearBtn.addEventListener("click", () => {
     wall.fill(0);
@@ -421,6 +486,7 @@ function paintFood(px, py, step) {
             const fall = 1 - d / rho;
             if (fall <= 0) continue;
             const k = (fall * step) / rho;
+            foodType[i] = foodColor; // painting over other food turns it into the chosen colour
             if (food[i] < FOOD_FIRST) food[i] = Math.min(FOOD_FIRST, food[i] + FOOD_FIRST * k);
             else food[i] = Math.min(1, food[i] + FOOD_STROKE * k);
         }
@@ -499,10 +565,14 @@ function paintLine(x0, y0, x1, y1) {
 
 // Wind: a vector with a direction (set by dragging the compass arrow) and a
 // strength (set by the slider). x / y are the unit direction it blows toward.
-const wind = { angle: (WIND_ANGLE_START * Math.PI) / 180, strength: WIND_STRENGTH_START, x: 1, y: 0 };
+const wind = { angle: (WIND_ANGLE_START * Math.PI) / 180, strength: WIND_STRENGTH_START, now: 0, phase: 0, jit: 0, dir: 0, time: 0, x: 1, y: 0 };
+// `strength` is the peak chosen on the slider; `now` is what is blowing right now,
+// swelling smoothly between 0 and the peak.
+// `angle` is the chosen direction; `dir` adds the jitter and is what actually blows
 function updateWind() {
-    wind.x = Math.cos(wind.angle);
-    wind.y = Math.sin(wind.angle);
+    wind.dir = wind.angle + wind.jit;
+    wind.x = Math.cos(wind.dir);
+    wind.y = Math.sin(wind.dir);
 }
 updateWind();
 windInput.value = wind.strength;
@@ -547,7 +617,7 @@ function pt(e) {
 }
 
 gameCanvas.addEventListener("pointerdown", (e) => {
-    setPaletteOpen(false); // just start drawing with the colour that is already selected
+    openPopup(null); // just start drawing with the colour that is already selected
     if (!tool) return;
     gameCanvas.setPointerCapture(e.pointerId);
     painting = true;
@@ -586,9 +656,10 @@ gameCanvas.addEventListener("pointercancel", stopPainting);
 function foodHeading(s) {
     const cx = Math.floor(s.x / CELL);
     const cy = Math.floor(s.y / CELL);
-    let best = 0;
-    let bx = 0;
-    let by = 0;
+    const pref = PREFERRED_FOOD[s.species];
+    // best-scoring cell of the preferred colour, and of any other colour
+    let bestPref = 0, px = 0, py = 0;
+    let bestOther = 0, ox = 0, oy = 0;
     for (let dy = -5; dy <= 5; dy++) {
         for (let dx = -5; dx <= 5; dx++) {
             const x = cx + dx;
@@ -597,15 +668,23 @@ function foodHeading(s) {
             const i = y * cols + x;
             if (wall[i] || food[i] < 0.05) continue;
             const score = food[i] / (1 + (dx * dx + dy * dy) * 0.15);
-            if (score > best) {
-                best = score;
-                bx = x;
-                by = y;
+            if (foodType[i] === pref) {
+                if (score > bestPref) {
+                    bestPref = score;
+                    px = x;
+                    py = y;
+                }
+            } else if (score > bestOther) {
+                bestOther = score;
+                ox = x;
+                oy = y;
             }
         }
     }
-    if (!best) return null;
-    return Math.atan2((by + 0.5) * CELL - s.y, (bx + 0.5) * CELL - s.x);
+    // the preferred colour wins whenever any is in range
+    const useBest = bestPref ? [px, py] : bestOther ? [ox, oy] : null;
+    if (!useBest) return null;
+    return Math.atan2((useBest[1] + 0.5) * CELL - s.y, (useBest[0] + 0.5) * CELL - s.x);
 }
 
 // Sprites of different species meet: they either fight or, if one is
@@ -696,11 +775,14 @@ function stepSprites(dt) {
     sprites.forEach((s) => {
         s.energy -= 0.02 * dt;
         // faster while food is detected and the particle is heading for it
-        speedMul = s.fh !== undefined && s.fh !== null ? FOOD_SPEED_BOOST : 1;
+        // after eating a particle crawls for a moment before it starts searching again
+        const slowed = s.slow > 0;
+        if (slowed) s.slow -= dt;
+        speedMul = slowed ? EAT_SLOW : s.fh !== undefined && s.fh !== null ? FOOD_SPEED_BOOST : 1;
         // wind: faster with it at your back, slower against it
-        if (wind.strength > 0) {
+        if (wind.now > 0) {
             const along = (s.vx * wind.x + s.vy * wind.y) / (Math.hypot(s.vx, s.vy) || 1);
-            speedMul *= 1 + WIND_SPEED * wind.strength * along;
+            speedMul *= 1 + WIND_SPEED * wind.now * along;
         }
 
         // look at nearby sprites: flockmates feed the three boid rules,
@@ -761,8 +843,8 @@ function stepSprites(dt) {
         // food attracts every boid, strongly when hungry and weakly when full
         if (s.fh === undefined || (frameCount + s.idx) % 4 === 0) s.fh = foodHeading(s);
         const heading = s.fh;
-        const chasing = heading !== null && s.energy < 1.2;
-        if (heading !== null) {
+        const chasing = heading !== null && s.energy < 1.2 && !slowed;
+        if (heading !== null && !slowed) {
             const pull = s.energy < 1.2 ? 1 : 0.4;
             steer(s, Math.cos(heading), Math.sin(heading), BOID.foodWeight * pull);
         }
@@ -786,8 +868,8 @@ function stepSprites(dt) {
         if (s.y > maxY - margin) steer(s, 0, -1, BOID.wallWeight);
 
         // random jitter, pushed away from close neighbours so it spreads sprites out
-        accel.x += wind.x * WIND_FORCE * wind.strength;
-        accel.y += wind.y * WIND_FORCE * wind.strength;
+        accel.x += wind.x * WIND_FORCE * wind.now;
+        accel.y += wind.y * WIND_FORCE * wind.now;
         accel.x += (Math.random() - 0.5) * 2 * BOID.wander;
         accel.y += (Math.random() - 0.5) * 2 * BOID.wander;
         const awayLen = Math.hypot(awayX, awayY);
@@ -827,7 +909,9 @@ function stepSprites(dt) {
         let eating = false;
         if (food[here] > 0) {
             eating = true;
-            const eat = Math.min(food[here], EAT_RATE * dt);
+            s.slow = EAT_SLOW_TIME;
+            const rate = foodType[here] === PREFERRED_FOOD[s.species] ? EAT_RATE : EAT_RATE * OTHER_FOOD_EAT;
+            const eat = Math.min(food[here], rate * dt);
             food[here] -= eat;
             s.energy += eat * 0.8;
         }
@@ -977,6 +1061,11 @@ function hash01(n) {
     return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 }
 
+const FOOD_RGB = FOOD_TYPES.map((f) => {
+    const n = parseInt(f.color.slice(1), 16);
+    return `${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}`;
+});
+
 function renderFood() {
     foodCtx.clearRect(0, 0, foodCanvas.width, foodCanvas.height);
     for (let y = 0; y < rows; y++) {
@@ -988,7 +1077,8 @@ function renderFood() {
                 // fixed slight random offset per cell so the grid isn't visible
                 const ox = (hash01(i) - 0.5) * FOOD_OFFSET * CELL;
                 const oy = (hash01(i + 7919) - 0.5) * FOOD_OFFSET * CELL;
-                foodCtx.fillStyle = `rgba(58, 125, 68, ${Math.min(1, 0.1 + 0.9 * food[i])})`;
+                const rgb = FOOD_RGB[foodType[i]];
+                foodCtx.fillStyle = `rgba(${rgb}, ${Math.min(1, 0.1 + 0.9 * food[i])})`;
                 foodCtx.beginPath();
                 foodCtx.arc(x * CELL + CELL / 2 + ox, y * CELL + CELL / 2 + oy, radius, 0, Math.PI * 2);
                 foodCtx.fill();
@@ -1076,7 +1166,8 @@ function drawCompass() {
     g.fillText("E", c.x + R - 9, c.y);
     g.fillText("W", c.x - R + 9, c.y);
 
-    const len = R * (0.3 + 0.55 * wind.strength);
+    // fixed length: the arrow shows the direction the wind blows right now, jitter included
+    const len = R * 0.75;
     const tx = c.x + wind.x * len;
     const ty = c.y + wind.y * len;
     g.strokeStyle = "#0d9c82";
@@ -1090,8 +1181,8 @@ function drawCompass() {
     const head = 8;
     g.beginPath();
     g.moveTo(tx, ty);
-    g.lineTo(tx - Math.cos(wind.angle - 0.45) * head, ty - Math.sin(wind.angle - 0.45) * head);
-    g.lineTo(tx - Math.cos(wind.angle + 0.45) * head, ty - Math.sin(wind.angle + 0.45) * head);
+    g.lineTo(tx - Math.cos(wind.dir - 0.45) * head, ty - Math.sin(wind.dir - 0.45) * head);
+    g.lineTo(tx - Math.cos(wind.dir + 0.45) * head, ty - Math.sin(wind.dir + 0.45) * head);
     g.closePath();
     g.fill();
 }
@@ -1160,6 +1251,13 @@ function frame(now) {
         trailCtx.globalCompositeOperation = "source-over";
         trailCtx.globalAlpha = TRAIL_ALPHA;
     }
+    // the wind swells and fades on the same clock as the particles (so it pauses with them)
+    wind.phase = (wind.phase + (dt * speedScale * Math.PI * 2) / WIND_PERIOD) % (Math.PI * 2);
+    wind.now = wind.strength * (0.5 - 0.5 * Math.cos(wind.phase));
+    // slow, uneven wobble of the direction (two mixed sine waves, always within +/- WIND_JITTER / 2)
+    wind.time += dt * speedScale;
+    wind.jit = ((WIND_JITTER / 2 * Math.PI) / 180) * (0.6 * Math.sin(wind.time * 1.3) + 0.4 * Math.sin(wind.time * 2.9 + 1.7));
+    updateWind();
     if (speedScale > 0) stepSprites(dt * speedScale);
     dying.forEach((d) => (d.age += dt));
     dying = dying.filter((d) => d.age < DEATH_FADE);

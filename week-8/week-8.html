@@ -25,11 +25,14 @@
     <nav class="game-bar" aria-label="Brush menu">
         <div class="game-bar-grip" title="Drag to move the menu"></div>
         <div class="game-bar-group">
-            <button type="button" class="game-bar-item" data-tool="food" aria-pressed="false">Food</button>
+            <div class="game-bar-col">
+                <button type="button" class="game-bar-item" data-tool="food" aria-pressed="false" aria-expanded="false">Food</button>
+                <div id="food-palette" class="palette" aria-label="Food color"></div>
+            </div>
             <div class="game-bar-col">
                 <span class="game-bar-label">Food width</span>
                 <label class="game-bar-slider" title="Food brush width">
-                    <input type="range" id="food-width" min="1" max="8" step="0.5" value="2" aria-label="Food brush width">
+                    <input type="range" id="food-width" min="0.7" max="8" step="0.1" value="2" aria-label="Food brush width">
                 </label>
             </div>
         </div>
@@ -70,6 +73,7 @@
         <button type="button" class="game-bar-item" data-tool="obstacle" aria-pressed="false">Obstacle</button>
         <button type="button" class="game-bar-item" data-tool="erase" aria-pressed="false">Eraser</button>
         <button type="button" id="clear-btn" class="game-bar-item">Clear</button>
+        <button type="button" id="save-btn" class="game-bar-item">Save image</button>
     </nav>
 
     <script src="../menu.js"></script>
